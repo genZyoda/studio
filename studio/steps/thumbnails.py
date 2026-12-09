@@ -28,29 +28,32 @@ def _list(w: Work) -> list[dict]:
     return list(w.plan.get("thumbnails") or [])
 
 
-def face_box(layout: dict) -> tuple[int, int, int]:
-    """(x, y, radius) of the big face on a TW x TH thumbnail: it takes the corner (or edge centre) the
-    bubble sits in, a pixel past the bubble's own edges, with corners no rounder than the bubble's,
-    so the small bubble already in the frame is covered whole."""
+def face_box(layout: dict) -> tuple[int, int, int, int]:
+    """(x, y, side, radius) of the big face on a TW x TH thumbnail: it takes the corner (or edge
+    centre) the bubble sits in, a pixel past the bubble's own edges, at least FACE and always a little
+    bigger than the bubble, with corners no rounder than the bubble's, so the small bubble already in
+    the frame is covered whole."""
     bx, by, side, radius = bubble_geometry(layout, TW, TH)
+    size = min(max(FACE, side + 4), TH) // 2 * 2
 
     def place(where: str, start: int, length: int, near: str) -> int:
         if where == near:
             pos = start - 1
         elif where == "center":
-            pos = start + (side - FACE) // 2
+            pos = start + (side - size) // 2
         else:
-            pos = start + side + 1 - FACE
-        return min(max(pos, 0), length - FACE)
+            pos = start + side + 1 - size
+        return min(max(pos, 0), length - size)
 
     x = place(layout.get("x", "right"), bx, TW, "left")
     y = place(layout.get("y", "bottom"), by, TH, "top")
-    return x, y, max(radius - 2, 1)
+    return x, y, size, max(radius - 2, 1)
 
 
 def big_face(w: Work) -> bool:
-    """Thumbnails show the face large: the camera presents throughout (no mascot)."""
-    return camera_vertical(w)
+    """Thumbnails show the face large: the camera presents throughout (no mascot) from a top or
+    bottom corner (a bubble centred top to bottom leaves no band for the text to sit clear of it)."""
+    return camera_vertical(w) and (w.source.get("camera_layout") or {}).get("y", "bottom") != "center"
 
 
 def _inputs(w: Work) -> list[Path]:
@@ -73,8 +76,8 @@ def _run(w: Work) -> None:
     wanted = _list(w) or [{"program_time": tl["duration"] * f} for f in (0.2, 0.5, 0.8)]
     face = big_face(w)
     if face:
-        fx, fy, fr = face_box(w.source.get("camera_layout", {}))
-        face_mask = _mask(w, FACE, fr)
+        fx, fy, fs, fr = face_box(w.source.get("camera_layout", {}))
+        face_mask = _mask(w, fs, fr)
     out = []
     for i, t in enumerate(wanted, 1):
         if "program_time" in t:
@@ -102,12 +105,12 @@ def _run(w: Work) -> None:
                 "-ss", f"{p:.3f}", "-i", str(video), "-frames:v", "1", "-vf", vf, "-q:v", "2", str(jpg)
             )
         else:
-            cw, ch = camera_crop(*w.source["camera_size"], FACE, FACE)
+            cw, ch = camera_crop(*w.source["camera_size"], fs, fs)
             graph = (
                 # Every input's one frame at time 0: the camera is variable-rate, and its first frame
                 # landing after the master's would let overlay pass the master through without it.
-                f"[0:v]setpts=0,{vf}[bg];[1:v]setpts=0,crop={cw}:{ch},scale={FACE}:{FACE}:flags=lanczos,"
-                f"format=yuva420p[cv];[2:v]setpts=0,format=gray,scale={FACE}:{FACE}[ck];[cv][ck]alphamerge[face]"
+                f"[0:v]setpts=0,{vf}[bg];[1:v]setpts=0,crop={cw}:{ch},scale={fs}:{fs}:flags=lanczos,"
+                f"format=yuva420p[cv];[2:v]setpts=0,format=gray,scale={fs}:{fs}[ck];[cv][ck]alphamerge[face]"
                 f";[bg][face]overlay=x={fx}:y={fy}"
             )
             cmd = media.ff(
