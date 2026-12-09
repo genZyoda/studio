@@ -49,7 +49,9 @@ def csp(nonce: str) -> str:
     )
 
 
-WATCHING_S = 15.0  # a page that polled this recently is open and will reload by itself
+# A page that polled this recently is open and will reload by itself. Generous, because browsers
+# slow the timers of a hidden tab to about once a minute.
+WATCHING_S = 150.0
 
 
 def serve(
@@ -70,15 +72,17 @@ def serve(
         return w / "out" / ((w.plan.get("output") or {}).get("file", "video.mp4"))
 
     def rev() -> str:
-        """Changes whenever a render writes a new video."""
-        parts = []
-        for p in (w.done_file("render"), video_file()):
+        """Changes whenever a render writes a new video. A render writes the video and then its done
+        file, so the done file alone marks a finished render (one change, one reload); the video
+        counts only when there is no done file."""
+        done = w.done_file("render")
+        for p in (done, video_file()) if not done.exists() else (done,):
             try:
                 st = p.stat()
-                parts.append(f"{st.st_size}.{st.st_mtime_ns}")
+                return f"{st.st_size}.{st.st_mtime_ns}"
             except OSError:
-                parts.append("-")
-        return ":".join(parts)
+                continue
+        return "-"
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):  # quiet
@@ -208,6 +212,7 @@ def serve(
 
             nonce = secrets.token_urlsafe(16)
             m = build(w)
+            m["rev"] = rev()  # the page's starting point, so a render landing before its first poll counts
             stills.attach(w, m, make=True)
             data = page_html(m, nonce=nonce).encode()
             self.send_response(HTTPStatus.OK)
@@ -306,8 +311,8 @@ def serve(
                     stop()
 
         threading.Thread(target=watchdog, daemon=True).start()
-    if open_browser:
-        autoreview.open_browser(url)
+    if open_browser:  # in the background: a slow browser launch mustn't hold up serving
+        threading.Thread(target=autoreview.open_browser, args=(url,), daemon=True).start()
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

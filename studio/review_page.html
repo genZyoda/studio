@@ -406,7 +406,7 @@ function tellBox(o){/* o: {item,label,t,light} */
     const send=h('button',{class:o.light?'':'ink',type:'button'},'Send to Claude');
     send.onclick=async e=>{e.stopPropagation();const text=ta.value.trim();if(!text)return;send.disabled=true;send.textContent='Sending…';
       try{await sendRequest({text,item:o.item,label:o.label,video_t:o.t});d.text='';d.open=false;toast('Saved for Claude');renderAll();renderDrawer()}catch(err){send.disabled=false;send.textContent='Not sent: try again'}};
-    wrap.append(h('form',{onsubmit:e=>e.preventDefault()},ta,h('div',{class:'row'},send,h('button',{class:o.light?'':'ghost',type:'button',onclick:e=>{e.stopPropagation();d.open=false;draw()}},'Cancel'))))};
+    wrap.append(h('form',{onsubmit:e=>e.preventDefault()},ta,h('div',{class:'row'},send,h('button',{class:o.light?'':'ghost',type:'button',onclick:e=>{e.stopPropagation();d.open=false;d.text='';draw()}},'Cancel'))))};
   draw();return wrap}
 function renderDrawer(){const dr=$('drawer');const open=dr.classList.contains('open');dr.textContent='';
   const n=REQ.filter(r=>r.status==='new').length;$('fabn').textContent=n;$('fabn').hidden=!n;
@@ -648,8 +648,8 @@ if(served){
   /* the decisions on disk, unless the owner has already clicked something (that newer choice wins) */
   fetch(api('/api/state')).then(r=>r.ok?r.json():null).then(j=>{if(!j)return;if(j.requests)REQ=j.requests;if(j.decisions&&edits===0)dec=j.decisions;renderAll()}).catch(()=>{});
   /* review mode: when a new render lands, reload (or offer to, if you're typing) */
-  let rev=null;
-  const busy=()=>{const a=document.activeElement;return(a&&a.tagName==='TEXTAREA')||Object.values(drafts).some(d=>d.text&&d.text.replace(/^At [0-9:]+: $/,'').trim())||(V&&!V.paused)};
+  let rev=D.rev||null;
+  const busy=()=>{const a=document.activeElement;return(a&&a.tagName==='TEXTAREA')||Object.values(drafts).some(d=>d.text&&d.text.replace(/^At [0-9:]+: $/,'').trim())||(V&&!V.paused)||(S&&!S.paused)||!!drawing};
   setInterval(()=>{fetch(api('/api/version')).then(r=>r.ok?r.json():null).then(j=>{if(!j)return;if(rev===null){rev=j.rev;return}
     if(j.rev!==rev){if(busy()){if(!newRender){newRender=true;renderBanners()}}else location.reload()}}).catch(()=>{})},4000)}
 </script></body></html>

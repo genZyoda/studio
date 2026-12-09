@@ -6,8 +6,10 @@ import json
 import os
 import stat
 import subprocess
+import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -45,18 +47,38 @@ def test_requests_save_clean_and_hand_off(tmp_path):
     )
     text = summary(w, build(w, with_states=False))
     assert "2 new requests from the review page" in text and "[0:12 · Listen: x] cut the joke" in text
-    assert "--handled" in text
-    assert owner_requests.mark_handled(w) == 2
+    assert f"--handled {r['id']} {items[1]['id']}" in text  # the exact ones it listed
+    late = owner_requests.add(w, {"text": "sent while the agent was working"})
+    assert owner_requests.mark_handled(w, [r["id"], items[1]["id"]]) == 2
+    assert [x["id"] for x in owner_requests.open_requests(w)] == [late["id"]]  # not marked unseen
+    assert owner_requests.mark_handled(w) == 1
     assert owner_requests.open_requests(w) == []
     assert "new request" not in summary(w, build(w, with_states=False))
 
 
-def test_a_broken_requests_file_reads_as_none(tmp_path):
+def test_a_broken_requests_file_is_kept_aside_not_overwritten(tmp_path):
     w = _work(tmp_path, {"edit": _plan()})
     owner_requests.path(w).parent.mkdir(parents=True)
     owner_requests.path(w).write_text("{not json")
     assert owner_requests.load(w) == []
     assert owner_requests.add(w, {"text": "still works"})["text"] == "still works"
+    aside = list(owner_requests.path(w).parent.glob("requests.unreadable-*.json"))
+    assert len(aside) == 1 and aside[0].read_text() == "{not json"
+
+
+def test_requests_from_two_processes_are_all_kept(tmp_path):
+    w = _work(tmp_path, {"edit": _plan()})
+    code = (
+        "import sys; from pathlib import Path; from studio import owner_requests; from studio.workdir import Work\n"
+        "w = Work(Path(sys.argv[1]))\n"
+        "for i in range(25): owner_requests.add(w, {'text': sys.argv[2] + str(i)})"
+    )
+    env = {**os.environ, "PYTHONPATH": str(Path(review.__file__).parent.parent)}
+    procs = [subprocess.Popen([sys.executable, "-c", code, str(w.path), tag], env=env) for tag in "ab"]
+    for i in range(25):
+        owner_requests.add(w, {"text": f"c{i}"})
+    assert all(p.wait(timeout=60) == 0 for p in procs)
+    assert len(owner_requests.load(w)) == 75
 
 
 def test_the_page_has_tell_claude_and_still_loads_nothing_from_outside(tmp_path):
@@ -119,6 +141,18 @@ def test_the_registry_is_private_and_review_mode_reuses_and_stops_it(server, cap
     assert "already running" in capsys.readouterr().out
     assert autoreview.stop(w)
     assert not reg.exists() and autoreview.live(w) is None
+
+
+def test_a_slow_server_is_not_mistaken_for_a_gone_one(tmp_path, monkeypatch):
+    w = _work(tmp_path, {"edit": _plan()})
+    reg = autoreview.registry(w)
+    reg.parent.mkdir(parents=True)
+    reg.write_text(json.dumps({"pid": os.getpid(), "port": 9, "token": "t"}))
+    monkeypatch.setattr(autoreview, "_probe", lambda info: ("unsure", None))
+    info = autoreview.live(w)
+    assert info and info["watching"] is False and reg.exists()  # kept: no second server beside it
+    monkeypatch.setattr(autoreview, "_probe", lambda info: ("gone", None))
+    assert autoreview.live(w) is None and not reg.exists()
 
 
 def test_a_stale_registry_is_dropped(tmp_path):
@@ -206,4 +240,6 @@ def test_stills_are_served_only_from_their_folder(server):  # noqa: F811
     (d / "0123456789abcdef.jpg").write_bytes(b"jpg")
     assert _req(port, "GET", f"/f/review/stills/0123456789abcdef.jpg?token={token}")[0] == 200
     assert _req(port, "GET", f"/f/review/decisions.json?token={token}")[0] == 404
-    assert _req(port, "GET", f"/f/review/stills/..%2Fserver.json?token={token}")[0] == 404
+    (w / "review" / "0123456789abcdef.jpg").write_bytes(b"outside the stills folder")
+    for name in ("..%2F0123456789abcdef.jpg", "%2E%2E%2F0123456789abcdef.jpg", "..%2Fserver.json"):
+        assert _req(port, "GET", f"/f/review/stills/{name}?token={token}")[0] == 404

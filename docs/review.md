@@ -7,7 +7,7 @@ from its owner. It is built so an agent's status message can be one line plus th
 studio review ~/Movies/studio/<name>            # serve it and open the browser
 studio review ~/Movies/studio/<name> --no-open
 studio review ~/Movies/studio/<name> --summary  # print what needs you, and new requests, and exit
-studio review ~/Movies/studio/<name> --handled  # mark the page's requests picked up
+studio review ~/Movies/studio/<name> --handled <id>...  # mark the requests --summary listed as picked up
 studio review --stop                            # stop review mode (every work folder, or name one)
 ```
 
@@ -78,7 +78,7 @@ every card and clip (prefilled with that moment's time). Each message saves to
 ```
 
 `studio review <workdir> --summary` (and the end of `studio make`) lists the new ones for the
-agent; `studio review <workdir> --handled` marks them picked up. Nothing is sent anywhere: the file
+agent; `studio review <workdir> --handled <id>...` marks the ones it listed as picked up (no ids: every new one). Nothing is sent anywhere: the file
 is the hand-off.
 
 ## Decisions: `review/decisions.json`

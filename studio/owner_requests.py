@@ -7,17 +7,24 @@
     ]}
 
 The review page adds them; `studio review <workdir> --summary` lists the new ones for the agent,
-and `studio review <workdir> --handled` marks them handled once the agent has picked them up.
+and `studio review <workdir> --handled <id>...` marks the ones the agent picked up as handled.
 Nothing here sends anything anywhere: the file is the hand-off.
 """
 
 from __future__ import annotations
 
+import contextlib
 import math
+import os
 import secrets
 import threading
 import time
 from pathlib import Path
+
+try:
+    import fcntl
+except ImportError:  # not on Windows: one process at a time is all it gets there
+    fcntl = None
 
 from .workdir import Work, read_json, write_json
 
@@ -48,13 +55,42 @@ def _clean_one(r: object) -> dict | None:
     return out
 
 
-def load(w: Work) -> list[dict]:
-    try:
-        doc = read_json(path(w), {})
-    except ValueError:
-        return []
+def _items(doc: object) -> list[dict]:
     raw = doc.get("requests") if isinstance(doc, dict) else None
     return [r for r in (_clean_one(x) for x in raw or []) if r]
+
+
+def load(w: Work) -> list[dict]:
+    try:
+        return _items(read_json(path(w), {}))
+    except ValueError:
+        return []
+
+
+@contextlib.contextmanager
+def _writing(w: Work):
+    """One writer at a time, across threads (the server) and processes (the server and the CLI)."""
+    p = path(w)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with _lock, open(p.with_suffix(".lock"), "a") as fh:
+        if fcntl:
+            fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            if fcntl:
+                fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+def _load_for_write(w: Work) -> list[dict]:
+    """Like load, but a file that can't be read is kept aside, not overwritten."""
+    try:
+        return _items(read_json(path(w), {}))
+    except ValueError:
+        aside = path(w).with_name(f"requests.unreadable-{time.strftime('%Y%m%d-%H%M%S')}.json")
+        with contextlib.suppress(OSError):
+            os.replace(path(w), aside)
+        return []
 
 
 def _save(w: Work, items: list[dict]) -> None:
@@ -72,8 +108,8 @@ def add(w: Work, raw: object) -> dict | None:
         return None
     r["id"] = secrets.token_hex(4)
     r["at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
-    with _lock:
-        items = load(w)
+    with _writing(w):
+        items = _load_for_write(w)
         items.append(r)
         _save(w, items)
     return r
@@ -83,12 +119,16 @@ def open_requests(w: Work) -> list[dict]:
     return [r for r in load(w) if r["status"] == "new"]
 
 
-def mark_handled(w: Work) -> int:
-    with _lock:
-        items = load(w)
-        n = sum(r["status"] == "new" for r in items)
+def mark_handled(w: Work, ids: list[str] | None = None) -> int:
+    """Mark these requests handled (every new one when ids is None). Returns how many changed."""
+    want = None if ids is None else set(ids)
+    with _writing(w):
+        items = _load_for_write(w)
+        n = 0
         for r in items:
-            r["status"] = "handled"
+            if r["status"] == "new" and (want is None or r["id"] in want):
+                r["status"] = "handled"
+                n += 1
         if n:
             _save(w, items)
     return n

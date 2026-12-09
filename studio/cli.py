@@ -121,7 +121,10 @@ def cmd_make(a) -> None:
     from . import autoreview
 
     if autoreview.enabled():  # review mode opens by itself (auto_review in the owner's config)
-        autoreview.start(w)
+        try:
+            autoreview.start(w)
+        except (Exception, KeyboardInterrupt) as e:  # the make itself is done: never fail it here
+            print(f"[studio] review mode didn't start: {e or type(e).__name__}", file=sys.stderr)
 
 
 def cmd_step(a) -> None:
@@ -351,8 +354,8 @@ def cmd_review(a) -> None:
     if a.stop:
         print("Stopped review mode." if autoreview.stop(w) else "No review mode running for it.")
         return
-    if a.handled:
-        n = owner_requests.mark_handled(w)
+    if a.handled is not None:
+        n = owner_requests.mark_handled(w, a.handled or None)
         print(f"Marked {n} request{'' if n == 1 else 's'} handled.")
         return
     if not a.summary:
@@ -533,7 +536,10 @@ def main(argv: list[str] | None = None) -> None:
         help="print what needs you, and the new requests from the page, and exit",
     )
     s.add_argument(
-        "--handled", action="store_true", help="mark the page's requests handled (after picking them up)"
+        "--handled",
+        nargs="*",
+        metavar="ID",
+        help="mark these requests handled after picking them up (the ids --summary lists; none: every new one)",
     )
     s.add_argument(
         "--stop", action="store_true", help="stop review mode for this work folder (or, without one, all)"

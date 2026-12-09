@@ -390,7 +390,8 @@ def summary(w: Work, m: dict | None = None) -> str:
                 x for x in (fmt_clock(r["video_t"]) if r["video_t"] is not None else "", r["label"]) if x
             )
             lines.append(f"- {'[' + where + '] ' if where else ''}{r['text']}")
-        lines.append(f"Once you've picked them up: studio review {_shell(w.path)} --handled")
+        ids = " ".join(r["id"] for r in new if r["id"])
+        lines.append(f"Once you've picked them up: studio review {_shell(w.path)} --handled {ids}".rstrip())
     return "\n".join(lines)
 
 

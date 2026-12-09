@@ -10,8 +10,10 @@ review/index.html.
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import subprocess
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -93,7 +95,8 @@ def _cut(src: Path, t: float, dest: Path) -> bool:
         ffmpeg = config.tools().ffmpeg
     except SystemExit:
         return False
-    tmp = dest.with_name(dest.stem + ".part.jpg")
+    # a temp name of its own: two page loads may cut the same still at once
+    tmp = dest.with_name(f"{dest.stem}.{os.getpid()}-{threading.get_ident()}.part.jpg")
     cmd = [ffmpeg, "-hide_banner", "-nostdin", "-y", "-v", "error", "-ss", f"{t:.2f}", "-i", str(src)]
     cmd += ["-frames:v", "1", "-vf", f"scale={WIDTH}:-2", "-q:v", "4", str(tmp)]
     try:

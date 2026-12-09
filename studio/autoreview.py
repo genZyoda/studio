@@ -17,6 +17,7 @@ import http.client
 import json
 import math
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -91,6 +92,41 @@ def url(info: dict) -> str:
     return f"http://127.0.0.1:{info['port']}/?token={info['token']}"
 
 
+def _probe(info: dict) -> tuple[str, dict | None]:
+    """("ok", version) | ("gone", None): nothing of ours on that port | ("unsure", None): it didn't answer in time."""
+    try:
+        c = http.client.HTTPConnection("127.0.0.1", int(info["port"]), timeout=3.0)
+        c.request(
+            "GET",
+            f"/api/version?probe=1&token={info['token']}",
+            headers={"Host": f"127.0.0.1:{info['port']}"},
+        )
+        r = c.getresponse()
+        body = r.read()
+        if r.status != 200:
+            return "gone", None
+        v = json.loads(body)
+        return ("ok", v) if isinstance(v, dict) and v.get("pid") == info["pid"] else ("gone", None)
+    except ConnectionRefusedError:
+        return "gone", None
+    except (TimeoutError, OSError, http.client.HTTPException):
+        return "unsure", None
+    except ValueError:
+        return "gone", None
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
 def _call(info: dict, method: str, path: str, timeout: float = 3.0) -> dict | None:
     try:
         c = http.client.HTTPConnection("127.0.0.1", int(info["port"]), timeout=timeout)
@@ -119,9 +155,11 @@ def live(w: Work) -> dict | None:
         int(info["port"]), str(info["token"]), int(info["pid"])
     except (OSError, ValueError, KeyError, TypeError):
         return None
-    v = _call(info, "GET", "/api/version?probe=1")
-    if v and v.get("pid") == info["pid"]:
+    status, v = _probe(info)
+    if status == "ok" and v:
         return {**info, **v}
+    if status == "unsure" and _pid_alive(int(info["pid"])):
+        return {**info, "watching": False}  # busy, not gone: never start a second one beside it
     p.unlink(missing_ok=True)
     return None
 
@@ -148,7 +186,9 @@ def start(w: Work, wait: float = 20.0) -> dict | None:
         return info
     log = w / "review" / "server.log"
     log.parent.mkdir(parents=True, exist_ok=True)
-    with open(log, "ab") as fh:
+    fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)  # it holds the page's token
+    os.chmod(log, 0o600)
+    with os.fdopen(fd, "ab") as fh:
         subprocess.Popen(
             [sys.executable, "-m", "studio", "review", str(w.path), "--background"],
             stdin=subprocess.DEVNULL,
@@ -178,6 +218,12 @@ def stop(w: Work) -> bool:
         if not registry(w).exists():
             break
         time.sleep(0.1)
+    else:  # it didn't answer: the registry's own pid gets SIGTERM, which the server handles
+        try:
+            if json.loads(registry(w).read_text()).get("pid") == info["pid"] and _pid_alive(int(info["pid"])):
+                os.kill(int(info["pid"]), signal.SIGTERM)
+        except (OSError, ValueError):
+            pass
     registry(w).unlink(missing_ok=True)
     return True
 
