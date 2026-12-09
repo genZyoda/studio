@@ -238,7 +238,6 @@ def test_run_many_stops_the_others_when_one_fails(tmp_path):
         "-c",
         f"import os,time; open({str(pid_file)!r},'w').write(str(os.getpid())); time.sleep(60)",
     ]
-    failer = [sys.executable, "-c", "import time; time.sleep(1); raise SystemExit(3)"]
     failer = [
         sys.executable,
         "-c",
@@ -295,3 +294,46 @@ def test_odd_mascot_size_is_refused(tmp_path, monkeypatch):
     w = _work(tmp_path, {"camera": None}, {"name": "m", "size": 301})
     with pytest.raises(SystemExit, match="even"):
         mascot_step._settings(w)
+
+
+def test_the_same_piece_twice_is_read_once(tmp_path, monkeypatch):
+    """A hook reused later in the video: identical audio and words make one cue file, one read."""
+    import math
+    import wave
+
+    from studio.steps import lipsync as lipsync_step
+
+    w = Work(tmp_path / "w")
+    (w / "audio").mkdir(parents=True)
+    tone = array("h", (int(8000 * math.sin(i / 8)) for i in range(16000 * 2)))
+    with wave.open(str(w / "audio" / "program.wav"), "wb") as o:
+        o.setnchannels(1)
+        o.setsampwidth(2)
+        o.setframerate(16000)
+        o.writeframes(tone.tobytes() + bytes(16000 * 2) + tone.tobytes())  # tone, 1 s silence, tone
+    fake_words(w / "transcript" / "words.json")
+    tl = {
+        "items": [
+            {
+                "type": "source",
+                "name": "a",
+                "segments": [{"prog_start": 0.0, "src_start": 50.0, "src_end": 52.0}],
+            },
+            {"type": "card", "name": "c"},
+            {
+                "type": "source",
+                "name": "b",
+                "segments": [{"prog_start": 3.0, "src_start": 50.0, "src_end": 52.0}],
+            },
+        ]
+    }
+    fake = tmp_path / "rhubarb"
+    calls = tmp_path / "calls.txt"
+    fake.write_text(FAKE_RHUBARB.format(python=sys.executable) + f"open({str(calls)!r}, 'a').write('x')\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("STUDIO_RHUBARB", str(fake))
+    st = {"cue_seconds": 60, "cue_jobs": 2, "recognizer": "phonetic"}
+    out = lipsync_step.cues_for(w, st, tl, None)
+    assert [(a, b) for a, b, _ in out] == [(0.0, 2.0), (3.0, 5.0)]
+    assert out[0][2] == out[1][2] and out[0][2]
+    assert calls.read_text() == "x"
