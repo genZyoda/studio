@@ -65,14 +65,15 @@ MOUTH_STYLES = {
 }
 
 
-def mouth_look(style: str, overrides: dict) -> dict:
-    """A named style with any levers given on their own laid over it; checked."""
-    if style not in MOUTH_STYLES:
+def mouth_look(style: str | None, overrides: dict) -> dict:
+    """A named style (None or "": current) with any levers given on their own laid over it; checked."""
+    style = style or "current"
+    if not isinstance(style, str) or style not in MOUTH_STYLES:
         raise ValueError(f"mouth style {style!r}: choose one of {', '.join(MOUTH_STYLES)}")
     look = {**MOUTH_STYLES[style], **{k: v for k, v in overrides.items() if v is not None}}
-    if look["set"] not in MOUTH_SETS:
+    if not isinstance(look["set"], str) or look["set"] not in MOUTH_SETS:
         raise ValueError(f"mouth set {look['set']!r}: choose one of {', '.join(MOUTH_SETS)}")
-    if look["range"] not in MOUTH_RANGES:
+    if not isinstance(look["range"], str) or look["range"] not in MOUTH_RANGES:
         raise ValueError(f"mouth range {look['range']!r}: choose one of {', '.join(MOUTH_RANGES)}")
     for k in ("hold", "fade", "bob"):
         if not isinstance(look[k], int) or isinstance(look[k], bool) or look[k] < (1 if k == "hold" else 0):

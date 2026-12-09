@@ -632,7 +632,7 @@ def check_plan(
                 errors.append(f"mascot.mode: one of {', '.join(MODES)}")
             levers = {k: m.get(f"mouth_{k}") for k in ("set", "range", "hold", "fade")}
             try:
-                lipsync.mouth_look(m.get("mouth_style") or "current", levers | {"bob": m.get("bob_px")})
+                lipsync.mouth_look(m.get("mouth_style"), levers | {"bob": m.get("bob_px")})
             except ValueError as e:
                 errors.append(f"mascot: {e}")
 

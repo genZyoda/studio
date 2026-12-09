@@ -75,6 +75,9 @@ def test_mouth_styles_resolve_and_levers_override():
             lipsync.mouth_look("current", bad)
     with pytest.raises(ValueError, match="mouth style"):
         lipsync.mouth_look("creepy", {})
+    with pytest.raises(ValueError, match="mouth set"):
+        lipsync.mouth_look("current", {"set": ["gentle"]})  # malformed JSON is an error, not a crash
+    assert lipsync.mouth_look(None, {}) == lipsync.mouth_look("", {}) == lipsync.MOUTH_STYLES["current"]
 
 
 def test_mouth_ranges_cap_how_wide_the_mouth_opens():
@@ -181,6 +184,8 @@ def test_the_plan_check_refuses_an_unknown_mouth_style():
     assert any("mouth style" in e for e in errors)
     plan["mascot"] = {"name": "m", "mouth_style": "subtle", "mouth_hold": 0}
     assert any("mouth hold" in e for e in planning.check_plan(plan, 10.0, [])[1])
+    plan["mascot"] = {"name": "m", "mouth_range": ["small"]}
+    assert any("mouth range" in e for e in planning.check_plan(plan, 10.0, [])[1])
     plan["mascot"] = {"name": "m", "mouth_style": "very-subtle", "bob_px": 0}
     assert not [e for e in planning.check_plan(plan, 10.0, [])[1] if "mouth" in e]
 
@@ -195,8 +200,10 @@ def test_a_gentle_mouth_set_is_kept_beside_the_full_one(tmp_path):
     assert lipsync_step.mouths_dir(d, "full") == d / "mouths"
     assert lipsync_step.mouths_dir(d, "gentle") == d / "mouths-gentle"
     assert lipsync_step.mouth_spec(d, spec, "gentle")["poses"] == lipsync.GENTLE_POSES
-    own = {"mouth_sets": {"gentle": {"B": {"lip": 0.0, "close": -40}}}}
+    own = {"mouth_sets": {"gentle": {k: {"lip": 0.0, "close": -40} for k in "BCDEF"}}}
     assert lipsync_step.mouth_poses(own, "gentle") == own["mouth_sets"]["gentle"]
+    with pytest.raises(SystemExit, match="missing C, D, E, F"):
+        lipsync_step.mouth_poses({"mouth_sets": {"gentle": {"B": {"lip": 0.0}}}}, "gentle")
     (d / "mouths-gentle").mkdir()
     for k in lipsync.MOUTHS:
         (d / "mouths-gentle" / f"{k}.png").write_bytes(b"x")

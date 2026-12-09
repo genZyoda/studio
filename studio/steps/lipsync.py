@@ -40,8 +40,13 @@ def mouth_poses(spec: dict, mouth_set: str = "full") -> dict:
     """The LivePortrait poses of a mouth set: mascot.json's "mouth_poses" for the full set (else
     the built-in ones), and "mouth_sets": {"<set>": {...}} for the others."""
     if mouth_set == "full":
-        return spec.get("mouth_poses", lipsync.MOUTH_POSES)
-    return (spec.get("mouth_sets") or {}).get(mouth_set, lipsync.MOUTH_SETS[mouth_set])
+        poses = spec.get("mouth_poses", lipsync.MOUTH_POSES)
+    else:
+        poses = (spec.get("mouth_sets") or {}).get(mouth_set, lipsync.MOUTH_SETS[mouth_set])
+    missing = [k for k in lipsync.MOUTHS if k != "X" and k not in poses]
+    if missing:
+        raise SystemExit(f"mascot.json: the {mouth_set} mouth poses are missing {', '.join(missing)}")
+    return poses
 
 
 def mouths_dir(mdir: Path, mouth_set: str = "full") -> Path:

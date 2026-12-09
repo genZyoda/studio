@@ -81,7 +81,8 @@ Without a plan, `studio make` writes a default one: the whole recording, tighten
   Lipsync settings: `fps` (30), `size` (512), `mouth_style` (`current`; also `mild`, `subtle`,
   `very-subtle`) for how much the mouth and head move, with any of its levers set on its own:
   `mouth_set` (`full`, or `gentle`: the same shapes opened far less, made once per mascot into
-  `mouths-gentle/`), `mouth_range` (`full`, `no-wide` never shows the widest mouth, `small`
+  `mouths-gentle/`; a mascot.json can give its own under `mouth_sets.gentle`, as `mouth_poses`
+  does for the full set), `mouth_range` (`full`, `no-wide` never shows the widest mouth, `small`
   keeps to closed, slightly open and small open), `mouth_hold` (frames a mouth stays before it
   may change), `mouth_fade` (frames of crossfade between mouths; 0 cuts) and `bob_px` (head
   lift at full voice; 0 turns the head bob off). Styles:
