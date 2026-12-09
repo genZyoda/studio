@@ -379,6 +379,9 @@ def _run(w: Work) -> None:
             "captions_burned": st["burn_captions"],
         },
     )
+    from ..decisions import record_render
+
+    record_render(w)
 
 
 def _inputs(w: Work) -> list[Path]:

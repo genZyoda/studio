@@ -60,7 +60,7 @@ register(
         run=_run,
         inputs=lambda w: [
             w / "source.json",
-            w / "plan" / "edit.json",
+            w.plan_path,
             w / "transcript" / "words.json",
             w / "cut" / "speech.json",
         ],

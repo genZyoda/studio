@@ -1,9 +1,11 @@
-"""`studio review`: serve the privacy report on 127.0.0.1 so its buttons save decisions to disk.
+"""`studio review`: serve the review page on 127.0.0.1 so its buttons save decisions to disk.
 
 Only this machine can reach it. Every request needs the random token from the URL it prints
 (after the first page load it travels as a SameSite=Strict cookie), and a Host other than this
-server's own address is refused, so another web page can't read the recording or the crops of
-private text through DNS rebinding.
+server's own address is refused, so another web page can't read the recording, the video or the
+crops of private text through DNS rebinding. A POST from another origin is refused too. The page
+is built fresh on every load (its inline script carries a per-load nonce, and the Content Security
+Policy allows nothing from outside this server), and choices save to review/decisions.json.
 """
 
 from __future__ import annotations
@@ -17,24 +19,54 @@ from http import HTTPStatus
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
-from .workdir import Work, read_json, write_json
+from . import decisions
+from .workdir import Work
+
+# Files the page may load, by folder in the work folder (names only: no "/" or leading dot).
+FILE_ROUTE = re.compile(
+    r"/f/(clips|clips/dropped|thumbs|privacy/thumbs|privacy/frames|kit)/([A-Za-z0-9][A-Za-z0-9._-]*\.(mp4|jpg|jpeg|png))"
+)
+TYPES = {"mp4": "video/mp4", "jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png"}
+MAX_BODY = 2_000_000
+
+
+def csp(nonce: str) -> str:
+    return (
+        "default-src 'none'; "
+        f"script-src 'nonce-{nonce}'; "
+        "style-src 'unsafe-inline'; "
+        "img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self'; "
+        "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    )
 
 
 def serve(w: Work, port: int = 0, open_browser: bool = True) -> None:
     token = secrets.token_urlsafe(16)
-    root = (w / "privacy").resolve()
+    priv = (w / "privacy").resolve()
     screen = Path(w.source["screen"])
-    decisions_path = root / "decisions.json"
+
+    def video_file() -> Path:
+        done = w.done_file("render")
+        if done.exists():
+            outs = json.loads(done.read_text()).get("outputs") or []
+            if outs:
+                return w / outs[0]
+        return w / "out" / ((w.plan.get("output") or {}).get("file", "video.mp4"))
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):  # quiet
             pass
 
+        def _port(self) -> int:
+            return self.server.server_address[1]
+
+        def _hosts(self) -> tuple[str, str]:
+            return (f"127.0.0.1:{self._port()}", f"localhost:{self._port()}")
+
         def _ok_host(self) -> bool:
-            port = self.server.server_address[1]
-            return self.headers.get("host", "") in (f"127.0.0.1:{port}", f"localhost:{port}")
+            return self.headers.get("host", "") in self._hosts()
 
         def _query_token(self) -> str:
             return parse_qs(urlparse(self.path).query).get("token", [""])[0]
@@ -45,7 +77,7 @@ def serve(w: Work, port: int = 0, open_browser: bool = True) -> None:
                 jar.load(self.headers.get("cookie", ""))
             except CookieError:
                 return ""
-            name = f"studio_review_{self.server.server_address[1]}"  # cookies ignore ports
+            name = f"studio_review_{self._port()}"  # cookies ignore ports
             return jar[name].value if name in jar else ""
 
         def _ok_token(self) -> bool:
@@ -63,22 +95,36 @@ def serve(w: Work, port: int = 0, open_browser: bool = True) -> None:
             if not self._allowed():
                 return None
             path = urlparse(self.path).path
-            if path in ("/", "/report.html"):
-                return self._file(root / "report.html", "text/html; charset=utf-8", set_cookie=True)
-            if path == "/api/decisions":
-                data = read_json(decisions_path, {"version": 1, "flags": {}})
-                return self._bytes(json.dumps(data).encode(), "application/json")
+            if path in ("/", "/index.html"):
+                return self._page()
+            if path == "/report.html":  # the privacy report on its own, as before
+                return self._file(priv / "report.html", "text/html; charset=utf-8", set_cookie=True)
+            if path == "/api/state":
+                return self._json(self._state())
+            if path == "/api/decisions":  # the privacy report's own API
+                return self._json({"version": 1, "flags": decisions.load(w).get("privacy") or {}})
             if path == "/media/screen":
                 return self._file(screen, "video/mp4", ranged=True)
-            m = re.fullmatch(r"/(thumbs|frames)/([A-Za-z0-9._-]+\.jpg)", path)
+            if path == "/media/video":
+                return self._file(video_file(), "video/mp4", ranged=True)
+            m = FILE_ROUTE.fullmatch(unquote(path))
+            if m and ".." not in m.group(2):
+                return self._file(w / m.group(1) / m.group(2), TYPES[m.group(3)], ranged=m.group(3) == "mp4")
+            m = re.fullmatch(
+                r"/(thumbs|frames)/([A-Za-z0-9][A-Za-z0-9._-]*\.jpg)", path
+            )  # report.html's paths
             if m:
-                return self._file(root / m.group(1) / m.group(2), "image/jpeg")
+                return self._file(priv / m.group(1) / m.group(2), "image/jpeg")
             self.send_error(HTTPStatus.NOT_FOUND)
 
         def do_POST(self):  # noqa: N802
             if not self._allowed():
                 return None
-            if urlparse(self.path).path != "/api/decisions":
+            origin = self.headers.get("origin")
+            if origin is not None and origin not in tuple(f"http://{h}" for h in self._hosts()):
+                return self.send_error(HTTPStatus.FORBIDDEN)
+            path = urlparse(self.path).path
+            if path not in ("/api/state", "/api/decisions"):
                 return self.send_error(HTTPStatus.NOT_FOUND)
             try:
                 n = int(self.headers.get("content-length", ""))
@@ -86,26 +132,66 @@ def serve(w: Work, port: int = 0, open_browser: bool = True) -> None:
                 return self.send_error(HTTPStatus.LENGTH_REQUIRED)
             if n < 0:
                 return self.send_error(HTTPStatus.BAD_REQUEST)
-            if n > 2_000_000:
+            if n > MAX_BODY:
                 return self.send_error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
             try:
                 body = json.loads(self.rfile.read(n))
-                flags = {str(k): v for k, v in body.get("flags", {}).items() if v in ("blur", "keep")}
-            except (ValueError, AttributeError):
+                if not isinstance(body, dict):
+                    raise ValueError
+            except ValueError:
                 return self.send_error(HTTPStatus.BAD_REQUEST)
-            write_json(decisions_path, {"version": 1, "flags": flags})
-            self._bytes(b'{"ok":true}', "application/json")
+            if path == "/api/decisions":  # privacy choices only (the standalone report)
+                flags = body.get("flags")
+                if not isinstance(flags, dict):
+                    return self.send_error(HTTPStatus.BAD_REQUEST)
+                doc = decisions.load(w)
+                doc["privacy"] = {**(doc.get("privacy") or {}), **flags}
+                decisions.save(w, doc)
+                return self._json({"ok": True})
+            decisions.save(w, body)
+            self._json({"ok": True, **self._state()})
 
-        def _bytes(self, data: bytes, ctype: str):
+        def _state(self) -> dict:
+            from .review_page import _step_states
+
+            return {
+                "decisions": decisions.load(w),
+                "stale": _step_states(w),
+                "active_plan": w.plan_name,
+                "rendered_plan": decisions.rendered_plan(w),
+            }
+
+        def _page(self):
+            from .review_page import build, page_html
+
+            nonce = secrets.token_urlsafe(16)
+            data = page_html(build(w), nonce=nonce).encode()
             self.send_response(HTTPStatus.OK)
+            self.send_header(
+                "set-cookie", f"studio_review_{self._port()}={token}; Path=/; HttpOnly; SameSite=Strict"
+            )
+            self.send_header("content-security-policy", csp(nonce))
+            self._common("text/html; charset=utf-8", len(data))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _common(self, ctype: str, length: int) -> None:
             self.send_header("content-type", ctype)
-            self.send_header("content-length", str(len(data)))
+            self.send_header("content-length", str(length))
             self.send_header("cache-control", "no-store")
+            self.send_header("x-content-type-options", "nosniff")
+            self.send_header("referrer-policy", "no-referrer")
+            self.send_header("x-frame-options", "DENY")
+
+        def _json(self, obj) -> None:
+            data = json.dumps(obj).encode()
+            self.send_response(HTTPStatus.OK)
+            self._common("application/json", len(data))
             self.end_headers()
             self.wfile.write(data)
 
         def _file(self, p: Path, ctype: str, ranged: bool = False, set_cookie: bool = False):
-            if not p.exists():
+            if not p.is_file():
                 return self.send_error(HTTPStatus.NOT_FOUND)
             size = p.stat().st_size
             start, end = 0, size - 1
@@ -128,15 +214,12 @@ def serve(w: Work, port: int = 0, open_browser: bool = True) -> None:
             else:
                 self.send_response(HTTPStatus.OK)
             if set_cookie:
-                port = self.server.server_address[1]
                 self.send_header(
-                    "set-cookie", f"studio_review_{port}={token}; Path=/; HttpOnly; SameSite=Strict"
+                    "set-cookie", f"studio_review_{self._port()}={token}; Path=/; HttpOnly; SameSite=Strict"
                 )
-            self.send_header("cache-control", "no-store")
             length = end - start + 1
-            self.send_header("content-type", ctype)
+            self._common(ctype, length)
             self.send_header("accept-ranges", "bytes")
-            self.send_header("content-length", str(length))
             self.end_headers()
             with open(p, "rb") as fh:
                 fh.seek(start)
@@ -154,7 +237,7 @@ def serve(w: Work, port: int = 0, open_browser: bool = True) -> None:
     httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     url = f"http://127.0.0.1:{httpd.server_address[1]}/?token={token}"
     print(
-        f"Privacy review for {w.name}: {url}\nChoices save to {decisions_path}. Ctrl-C to stop.", flush=True
+        f"Review page for {w.name}: {url}\nChoices save to {decisions.path(w)}. Ctrl-C to stop.", flush=True
     )
     if open_browser and os.environ.get("STUDIO_NO_BROWSER") != "1":
         subprocess.run(["open", url], check=False)

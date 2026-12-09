@@ -45,7 +45,9 @@ def _thumb(frame: Path, box: list[int], screen_size: list[int], out: Path) -> bo
     return True
 
 
-def write_report(w: Work) -> Path:
+def report_data(w: Work) -> dict:
+    """The privacy flags with their thumbnails and where each lands in the cut (shared with the
+    review page)."""
     doc = read_json(w / "privacy" / "flags.json")
     flags = doc["flags"]
     tl_path = w / "cut" / "timeline.json"
@@ -57,6 +59,7 @@ def write_report(w: Work) -> Path:
             _thumb(w / "privacy" / "frames" / f["frame"], f["box"], doc["screen_size"], thumb)
         in_cut = None
         prog = None
+        spans: list = []
         if tl:
             spans = tlmod.map_range(tl, f["t0"], f["t1"])
             in_cut = bool(spans)
@@ -75,9 +78,10 @@ def write_report(w: Work) -> Path:
                 "frame": f"frames/{f['frame']}",
                 "in_cut": in_cut,
                 "prog": prog,
+                "spans": [[round(a, 2), round(b, 2)] for a, b in spans],
             }
         )
-    data = {
+    return {
         "name": w.name,
         "screen": Path(w.source["screen"]).as_uri(),
         "screen_size": doc["screen_size"],
@@ -85,6 +89,10 @@ def write_report(w: Work) -> Path:
         "pending": "keep" if (w.plan.get("privacy") or {}).get("pending") == "keep" else "blur",
         "flags": rows,
     }
+
+
+def write_report(w: Work) -> Path:
+    data = report_data(w)
     out = w / "privacy" / "report.html"
     # Raw JSON inside <script type="application/json">: escape "<" so nothing can close the tag.
     payload = json.dumps(data).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")

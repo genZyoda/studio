@@ -12,6 +12,7 @@ studio plan "<recording>.cap"                    # 1. transcript, privacy scan, 
 # 2. the agent reads plan/request/request.md (and the frames it lists) and writes plan/draft.json
 studio plan <workdir> --check                    # 3. validate; installs plan/edit.json on success
 studio make <workdir>                            # 4. render, clips, thumbnails, upload kit
+studio review <workdir>                          # 5. the owner decides on one page (docs/review.md)
 ```
 
 Step 2 is the agent's own work. Any agent that can read a file, look at an image and write JSON
@@ -56,6 +57,10 @@ already running, so it goes nowhere a transcript wouldn't.
   happens when a cut edge moves to a word) moves onto it, with a note.
 - The mascot is `"none"` or an installed one, its mode is known, and the parts it names exist.
 - Card colours are plain colour names or hex, and `output.file` is a bare file name.
+- Each check (`checks`, moments for the owner to look at or listen to) has a known `kind`, a time
+  inside the recording and a `note`.
+- What the owner already decided on the review page is reported: clips that stay dropped, a pick
+  of another edit (which then renders instead), privacy choices that carry over.
 - Settings the owner set in the current `plan/edit.json` that aren't editorial (`privacy`, with
   its manual blurs, `output`, `captions`, `transcribe`, `look`, `camera`, `tighten`, and the
   mascot's mode and settings) carry over into the installed plan unless the draft sets them.

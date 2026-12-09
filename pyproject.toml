@@ -20,6 +20,9 @@ studio = "studio.cli:main"
 [tool.setuptools.packages.find]
 include = ["studio*"]
 
+[tool.setuptools.package-data]
+studio = ["*.html"]
+
 [tool.ruff]
 line-length = 110
 target-version = "py311"
