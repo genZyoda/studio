@@ -45,7 +45,7 @@ the recording's duration. A cloud runner rewrites those paths to wherever it put
 | privacy-report | no | privacy/flags.json, cut/timeline.json (optional) | privacy/report.html, privacy/thumbs/ |
 | mascot | yes, ~3 GB (lipsync) or ~6 GB (liveportrait) | lipsync: cut/timeline.json, audio/program.wav, transcript/words.json, mascot images; liveportrait: cut/timeline.json, camera, mascot images | mascot/track.mp4 (program length; 30 fps lipsync, 15 fps liveportrait), mascot/track.json |
 | render | yes, ~4 GB | screen, cut/timeline.json, audio/program.wav, audio/loudness.json, mascot/track.mp4 (or the camera, with no mascot), privacy/flags.json + decisions.json, captions/program.ass (if burned) | out/video.mp4, render/render.json |
-| clips | yes, ~2 GB | out/video.mp4, cut/timeline.json, transcript/words.json | clips/*.mp4, clips/clips.json |
+| clips | yes, ~2 GB | out/video.mp4, cut/timeline.json, transcript/words.json (with the camera and no mascot, the 9:16 clips also re-cut the screen and camera for their seconds, with the render's own graph) | clips/*.mp4, clips/clips.json |
 | thumbnails | no | out/video.mp4, cut/timeline.json | thumbs/*.jpg, thumbs/thumbnails.json |
 | kit | no | cut/timeline.json, plan/edit.json, clips/clips.json, thumbs/thumbnails.json | kit/upload-kit.md |
 

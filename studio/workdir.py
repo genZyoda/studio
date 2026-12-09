@@ -193,7 +193,8 @@ class Work:
         Once an edit has been picked on the review page, privacy is the safest of every candidate
         plan's (all their manual blurs; pending flags blurred unless every plan says keep), so
         switching between edits never unblurs anything. Without a pick, plan/edit.json is used
-        exactly as written, as before the review page existed.
+        exactly as written, as before the review page existed. The owner's default presenter
+        (studio.presenter) fills in a plan that names none.
         """
         edit = self / "plan" / "edit.json"
         base = read_json(edit) if edit.exists() else {}
@@ -216,7 +217,15 @@ class Work:
             add = [{k: b[k] for k in ("t0", "t1", "x", "y", "w", "h")} for b in blurs]
             priv["manual"] = mine + [m for m in add if m not in mine]
             plan = {**plan, "privacy": priv}
-        return plan
+        if not plan or os.environ.get("STUDIO_MASCOT"):  # a mascot asked for in the environment wins
+            return plan
+        # The owner's default presenter wherever the plan names none: applied here, as the plan is
+        # read, and never written into a file, so a later change to the owner's config (or a flag)
+        # takes effect and a default is never mistaken for a choice.
+        from .config import user_settings
+        from .presenter import apply_default
+
+        return apply_default(plan, user_settings())[0]
 
     def done_file(self, step: str) -> Path:
         return self / ".studio" / "done" / f"{step}.json"

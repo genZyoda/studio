@@ -278,6 +278,7 @@ def request_markdown(
     frames: Sequence[dict],
     draft_path: str,
     check_cmd: str,
+    presenter_line: str | None = None,
 ) -> str:
     """The whole request as one Markdown file. `frames`: {"t", "file", "text"} (text already
     redacted of anything the privacy rules flag)."""
@@ -304,10 +305,13 @@ def request_markdown(
         "transcript), `why` it would travel, and a suggested `post`.",
         "- **YouTube**: 3 title options, a description and tags. **Thumbnails**: 2 or 3 frames (`source_time`) "
         "with a short `text` overlay and `why`.",
-        f'- **Mascot**: which parts it appears on (`mascot.parts`, default all), or `"none"` for the speaker\'s '
-        f"own camera throughout. "
-        f"{'The camera fills the bubble wherever the mascot is not shown' if has_camera else 'This recording has no camera, so where the mascot is not shown the bubble is empty'}. "
-        f"Mascots available: {mascot_line}.",
+        presenter_line
+        or (
+            f'- **Mascot**: which parts it appears on (`mascot.parts`, default all), or `"none"` for the speaker\'s '
+            f"own camera throughout. "
+            f"{'The camera fills the bubble wherever the mascot is not shown' if has_camera else 'This recording has no camera, so where the mascot is not shown the bubble is empty'}. "
+            f"Mascots available: {mascot_line}."
+        ),
         "- **Checks for the owner** (`checks`): moments the owner should look at or listen to before posting, "
         "each with `kind` (`listen` for wording or claims to hear, `check` for anything to verify, `privacy` "
         "for something personal on screen that isn't blurred), `source_in`/`source_out` and a one-sentence "

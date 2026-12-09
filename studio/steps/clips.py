@@ -22,7 +22,21 @@ from ..timeline import map_range, program_words, segments, words_from_whisper
 from ..workdir import Work, file_fingerprint, fingerprint, read_json, write_json
 from . import Step, register
 from .captions import replacements
+from .render import FPS, _mask, _part_spans, bubble_geometry, build_graph, privacy_boxes
 from .render import _settings as render_settings
+
+# A vertical clip with the speaker's camera (and no mascot): the face sits large in the band above
+# the screen instead of as a small bubble inside it, so it covers neither the screen nor the captions.
+#   0..FACE_Y            free (phone apps draw their own top bar here)
+#   FACE_Y..+FACE_H      the face, centred, in a 4:3 window: wider than the bubble's square, so a
+#                        speaker who leans to one side stays in it
+#   SCREEN_Y..+608       the screen, full width
+#   bottom 430 px        captions sit just above it (margin_v), clear of the apps' own controls
+VW, VH = 1080, 1920
+FACE_W, FACE_H, FACE_Y = 600, 450, 140
+SCREEN_H = 608  # 1080 wide at 16:9
+SCREEN_Y = FACE_Y + FACE_H + 40
+CAPTION_MARGIN = 430
 
 
 def _all_clips(w: Work) -> list[dict]:
@@ -69,6 +83,92 @@ def _first_part(tl: dict, a: float, b: float) -> str | None:
     return None
 
 
+def camera_vertical(w: Work) -> bool:
+    """Vertical clips get the camera layout: the camera shows throughout and no mascot does."""
+    st = render_settings(w)
+    return bool(st.get("camera")) and not st["mascot"]
+
+
+def sub_timeline(tl: dict, a: float, b: float) -> dict:
+    """The program seconds [a, b) of a timeline as a timeline of their own, starting at 0."""
+    items = []
+    for item in tl["items"]:
+        if item["type"] == "card":
+            lo, hi = max(a, item["prog_start"]), min(b, item["prog_start"] + item["duration"])
+            if hi - lo > 1e-6:
+                items.append({**item, "prog_start": round(lo - a, 6), "duration": round(hi - lo, 6)})
+            continue
+        segs = []
+        for s in item["segments"]:
+            p0 = s["prog_start"]
+            lo, hi = max(a, p0), min(b, p0 + s["src_end"] - s["src_start"])
+            if hi - lo > 1e-6:
+                segs.append(
+                    {
+                        "src_start": round(s["src_start"] + lo - p0, 6),
+                        "src_end": round(s["src_start"] + hi - p0, 6),
+                        "prog_start": round(lo - a, 6),
+                    }
+                )
+        if segs:
+            items.append({**item, "segments": segs})
+    return {**tl, "duration": round(b - a, 6), "items": items}
+
+
+def vertical_camera_cmd(w: Work, video, a: float, b: float, ass, work_dir) -> list[str]:
+    """ffmpeg for a 9:16 clip laid out with the face above the screen.
+
+    The screen and the camera are cut again from the source for just these seconds, by the same
+    graph the master's render uses (same blurs, same frames, so the face stays in sync); the sound
+    is the master's own, already levelled.
+    """
+    tl = sub_timeline(read_json(w / "cut" / "timeline.json"), a, b)
+    st = {**render_settings(w), "width": VW, "height": SCREEN_H, "camera_box": (FACE_W, FACE_H)}
+    inputs, graph, n = build_graph(w, tl, st, privacy_boxes(w, st), work_dir)
+    layout = w.source.get("camera_layout", {})
+    _, _, s0, r0 = bubble_geometry(layout, 1920, 1080)  # keep the master bubble's corner shape
+    mask = _mask(w, FACE_W, max(int(round(r0 * FACE_H / s0)), 1), FACE_H)
+    dur = b - a
+    inputs += ["-ss", f"{a:.3f}", "-t", f"{dur:.3f}", "-i", str(video)]
+    inputs += ["-loop", "1", "-framerate", str(FPS), "-t", f"{dur + 1:.4f}", "-i", str(mask)]
+    on = media.between(_part_spans(tl, None))
+    graph += (
+        ";[base]split[bgs][fg]"
+        # A soft, darkened blow-up of the screen behind everything (made small first: it's blurred anyway).
+        f";[bgs]scale=-2:480,crop=270:480,boxblur=6:2,scale={VW}:{VH},eq=brightness=-0.08,setsar=1[bg]"
+        f";[bg][fg]overlay=0:{SCREEN_Y}[v1]"
+        f";[cam]format=yuva420p[cv];[{n + 1}:v]format=gray,scale={FACE_W}:{FACE_H}[ck]"
+        ";[cv][ck]alphamerge=shortest=1[face]"
+        f";[v1][face]overlay=x=(W-w)/2:y={FACE_Y}:shortest=0:eof_action=pass:enable='{on}'[v2]"
+        f";[v2]subtitles=filename='{media.esc_filter_path(ass)}',format=yuv420p[vout]"
+    )
+    script = work_dir / "graph-9x16.txt"
+    script.write_text(graph)
+    return media.ff(
+        *inputs,
+        "-/filter_complex",
+        str(script),
+        "-map",
+        "[vout]",
+        "-map",
+        f"{n}:a",
+        "-t",
+        f"{dur:.3f}",
+        "-r",
+        str(FPS),
+        "-c:v",
+        "h264_videotoolbox",
+        "-b:v",
+        "8M",
+        "-c:a",
+        media.aac_encoder(),
+        "-b:a",
+        "160k",
+        "-movflags",
+        "+faststart",
+    )
+
+
 def _run(w: Work) -> None:
     tl = read_json(w / "cut" / "timeline.json")
     video = w / "out" / render_settings(w)["file"]
@@ -76,6 +176,7 @@ def _run(w: Work) -> None:
     cdir = w / "clips"
     cdir.mkdir(parents=True, exist_ok=True)
     burned = render_settings(w)["burn_captions"]  # the master already carries captions
+    vertical_cam = camera_vertical(w)
     try:
         before = {c["name"]: c for c in read_json(cdir / "clips.json")["clips"]}
     except (FileNotFoundError, ValueError, KeyError, TypeError):
@@ -90,6 +191,10 @@ def _run(w: Work) -> None:
             print(f"[studio] clips: {name} is not in the cut, skipping")
             continue
         a, b = spans[0][0], spans[-1][1]
+        if vertical_cam:
+            # On the frame grid, so the screen and camera re-cut for the 9:16 clip land on exactly the
+            # master's frames (its cut points are all on it) and the face can't drift off the sound.
+            a, b = round(a * FPS) / FPS, round(b * FPS) / FPS
         clip_words = [x for x in words if x.start >= a - 0.05 and x.end <= b + 0.05]
         cs = corrected(cues(clip_words, max_chars=28, max_dur=2.4), replacements(w))
         key = fingerprint(
@@ -101,6 +206,7 @@ def _run(w: Work) -> None:
                 "vertical": c.get("vertical", True),
                 "burned": burned,
                 "cues": json.dumps([(x.start, x.end, x.text) for x in cs]),
+                **({"layout": "camera-above-4x3"} if vertical_cam else {}),
             },
         )
         old = before.get(name)
@@ -151,7 +257,15 @@ def _run(w: Work) -> None:
             "files": [out_h.name],
             "key": key,
         }
-        if c.get("vertical", True):
+        if c.get("vertical", True) and vertical_cam:
+            ass_v = cdir / f"{name}-9x16.ass"
+            ass_v.write_text(to_ass(cs, VW, VH, font_size=70, margin_v=CAPTION_MARGIN, offset=a))
+            out_v = cdir / f"{name}-9x16.mp4"
+            work_dir = cdir / ".work" / name
+            work_dir.mkdir(parents=True, exist_ok=True)
+            heavy.run([*vertical_camera_cmd(w, video, a, b, ass_v, work_dir), str(out_v)], w.log("clips"))
+            item["files"].append(out_v.name)
+        elif c.get("vertical", True):
             ass_v = cdir / f"{name}-9x16.ass"
             ass_v.write_text(to_ass(cs, 1080, 1920, font_size=70, margin_v=430, offset=a))
             out_v = cdir / f"{name}-9x16.mp4"
@@ -205,6 +319,8 @@ register(
             "clips": [c for _i, c in _clips(w)],
             "burned": render_settings(w)["burn_captions"],
             "replace": replacements(w),
+            # Only when it applies, so clips without the camera layout keep their fingerprint.
+            **({"vertical": "camera-above-4x3"} if camera_vertical(w) else {}),
         },
         heavy=True,
         need_gb=2.0,

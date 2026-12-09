@@ -19,7 +19,7 @@ from ..privacy import blur_boxes, decide
 from ..timeline import normalize
 from ..workdir import Work, read_json, write_json
 from . import Step, register
-from .mascot import mascot_conf, mascot_enabled
+from .mascot import mascot_conf, mascot_enabled, mascot_mode, mascot_name
 
 W, H, FPS = 1920, 1080, 30
 
@@ -41,6 +41,25 @@ def bubble(w: Work) -> str | None:
     if mascot_enabled(w):
         return "mascot"
     return "camera" if _camera_available(w) else None
+
+
+def no_bubble_reason(w: Work) -> str | None:
+    """Why nobody presents from the bubble, when it is empty by accident rather than by choice."""
+    if bubble(w) or w.plan.get("camera", True) is False:
+        return None
+    cam = w.source.get("camera")
+    if not cam or not w.source.get("camera_size"):
+        why = "this recording has no camera track"
+    elif not Path(cam).exists():
+        why = f"the camera file is missing ({cam})"
+    elif (w.source.get("camera_layout") or {}).get("hidden"):
+        why = "the camera is hidden in the recording's own layout"
+    else:
+        return None
+    name = mascot_name(w)
+    if name:  # a mascot is named, but its mode needs the camera (liveportrait)
+        return f"{why}, which the mascot {name!r} needs in {mascot_mode(w)} mode, so the video has no presenter bubble (try --mascot-mode lipsync)"
+    return f"{why}, so the video has no presenter bubble (add a mascot with --mascot NAME to have one)"
 
 
 def camera_beside_mascot(w: Work) -> bool:
@@ -84,6 +103,13 @@ def bubble_geometry(layout: dict, width: int, height: int) -> tuple[int, int, in
     return x, y, side, max(radius, 1)
 
 
+def camera_crop(cam_w: int, cam_h: int, box_w: int, box_h: int) -> tuple[int, int]:
+    """The largest centred piece of a cam_w x cam_h frame with the box's shape (even sizes)."""
+    cam_w, cam_h = int(cam_w), int(cam_h)
+    h = min(cam_h, cam_w * box_h / box_w)
+    return int(h * box_w / box_h) // 2 * 2, int(h) // 2 * 2
+
+
 def _delogo_chain(boxes: list[dict], t0: float, t1: float) -> list[str]:
     chain = []
     for b in boxes:
@@ -109,8 +135,9 @@ def build_graph(w: Work, tl: dict, st: dict, boxes: list[dict], card_dir: Path) 
     cam_side = None
     if st.get("camera"):
         _, _, cam_side, _ = bubble_geometry(src.get("camera_layout", {}), width, height)
-        cw, ch = src["camera_size"]
-        crop = min(int(cw), int(ch))
+        # The bubble is square; a vertical clip's face window has its own size (`camera_box`).
+        cam_w, cam_h = st.get("camera_box") or (cam_side, cam_side)
+        crop_w, crop_h = camera_crop(*src["camera_size"], cam_w, cam_h)
     for item in tl["items"]:
         if item["type"] == "card":
             n = len(labels)
@@ -137,7 +164,7 @@ def build_graph(w: Work, tl: dict, st: dict, boxes: list[dict], card_dir: Path) 
             if cam_side:
                 cam_labels.append(f"c{n}")
                 chains.append(
-                    f"color=c=black:s={cam_side}x{cam_side}:r={FPS}:d={dur:.4f},format=yuv420p,setsar=1[c{n}]"
+                    f"color=c=black:s={cam_w}x{cam_h}:r={FPS}:d={dur:.4f},format=yuv420p,setsar=1[c{n}]"
                 )
             continue
         segs = item["segments"]
@@ -184,7 +211,7 @@ def build_graph(w: Work, tl: dict, st: dict, boxes: list[dict], card_dir: Path) 
         chains.append(",".join(parts) + f"[{lab}]")
         if cam_side:
             # The camera, cut on exactly the same frames as the screen: same seek, same clock,
-            # same select, then a centred square scaled to the bubble.
+            # same select, then the centre of the frame at the window's shape, scaled to it.
             inputs += ["-hwaccel", "videotoolbox", *media.seek_args(s0, s1), "-i", src["camera"]]
             idx += 1
             cam = [
@@ -195,8 +222,8 @@ def build_graph(w: Work, tl: dict, st: dict, boxes: list[dict], card_dir: Path) 
                 f"setpts=N/({FPS}*TB)",
                 "tpad=stop_mode=clone:stop=-1",
                 f"trim=end_frame={n_frames}",
-                f"crop={crop}:{crop}",
-                f"scale={cam_side}:{cam_side}:flags=lanczos",
+                f"crop={crop_w}:{crop_h}",
+                f"scale={cam_w}:{cam_h}:flags=lanczos",
                 "format=yuv420p",
                 "setsar=1",
             ]
@@ -227,27 +254,47 @@ def _part_spans(tl: dict, parts: list[str] | None, others: bool = False) -> list
     return normalize(spans)
 
 
-def _mask(w: Work, side: int, radius: int) -> Path:
-    p = w / "render" / f"mask-{side}-{radius}.png"
+def _mask(w: Work, side: int, radius: int, height: int | None = None) -> Path:
+    """A rounded-corner mask, side x side (or side x height)."""
+    height = height or side
+    p = (
+        w
+        / "render"
+        / (f"mask-{side}-{radius}.png" if height == side else f"mask-{side}x{height}-{radius}.png")
+    )
     if p.exists():
         return p
-    s2, r2 = side * 2, radius * 2
+    p.parent.mkdir(parents=True, exist_ok=True)
+    s2, h2, r2 = side * 2, height * 2, radius * 2
     expr = f"255*lte(pow(max(abs(X-W/2)-(W/2-{r2}),0),2)+pow(max(abs(Y-H/2)-(H/2-{r2}),0),2),{r2 * r2})"
     heavy.run(
         media.ff(
             "-f",
             "lavfi",
             "-i",
-            f"color=c=white:s={s2}x{s2}:d=1",
+            f"color=c=white:s={s2}x{h2}:d=1",
             "-frames:v",
             "1",
             "-vf",
-            f"format=gray,geq=lum='{expr}',scale={side}:{side}:flags=area",
+            f"format=gray,geq=lum='{expr}',scale={side}:{height}:flags=area",
             str(p),
         ),
         w.log("render"),
     )
     return p
+
+
+def privacy_boxes(w: Work, st: dict) -> list[dict]:
+    """The blur boxes (screen pixels, with the source spans each is on) the owner's choices call for."""
+    flags_path = w / "privacy" / "flags.json"
+    if flags_path.exists():
+        doc = read_json(flags_path)
+        decisions = read_json(w / "privacy" / "decisions.json", {"version": 1, "flags": {}})
+        chosen = decide(doc["flags"], decisions, st["pending"])
+        return blur_boxes(chosen, st["manual"], tuple(w.source["screen_size"]))
+    if not (w.plan.get("privacy") or {}).get("skip"):
+        raise SystemExit("render: no privacy scan yet (run privacy-scan, or set plan.privacy.skip)")
+    return []
 
 
 def _run(w: Work) -> None:
@@ -256,21 +303,11 @@ def _run(w: Work) -> None:
     rdir = w / "render"
     rdir.mkdir(parents=True, exist_ok=True)
 
-    flags_path = w / "privacy" / "flags.json"
-    boxes: list[dict] = []
-    if flags_path.exists():
-        doc = read_json(flags_path)
-        decisions = read_json(w / "privacy" / "decisions.json", {"version": 1, "flags": {}})
-        chosen = decide(doc["flags"], decisions, st["pending"])
-        boxes = blur_boxes(chosen, st["manual"], tuple(w.source["screen_size"]))
-    elif not (w.plan.get("privacy") or {}).get("skip"):
-        raise SystemExit("render: no privacy scan yet (run privacy-scan, or set plan.privacy.skip)")
+    boxes = privacy_boxes(w, st)
 
-    cam = w.source.get("camera")
-    if cam and not Path(cam).exists():
-        print(
-            f"[studio] render: warning: the camera file is missing ({cam}); no camera bubble", file=sys.stderr
-        )
+    reason = no_bubble_reason(w)
+    if reason:
+        print(f"[studio] render: note: {reason}", file=sys.stderr)
     inputs, graph, n_video = build_graph(w, tl, st, boxes, rdir)
     width, height = st["width"], st["height"]
     audio_idx = n_video

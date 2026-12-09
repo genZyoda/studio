@@ -130,6 +130,12 @@ def fake_words(path: Path) -> None:
 
 
 @pytest.fixture(autouse=True)
+def no_owner_config(tmp_path, monkeypatch):
+    """Tests never read the owner's own studio config: their defaults would change what tests see."""
+    monkeypatch.setenv("STUDIO_CONFIG", str(tmp_path / "no-config.toml"))
+
+
+@pytest.fixture(autouse=True)
 def time_limit():
     """No test may run away with the CPU: past the limit the test fails, and the step's tools
     are stopped with it (heavy.run stops its process group on any exception)."""
