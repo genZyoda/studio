@@ -1,0 +1,122 @@
+"""Synthetic fixtures only: generated test patterns, tones and made-up text. Never real recordings."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from studio import config
+
+FFMPEG = (
+    config.tools().ffmpeg
+    if shutil.which("ffmpeg") or Path("/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg").exists()
+    else None
+)
+
+# Made-up values, assembled at runtime so no scanner mistakes the source for a real secret.
+FAKE_KEY = "sk-" + "studioTEST" + "0123456789abcdefXYZ"
+FAKE_EMAIL = "someone" + "@" + "example.com"
+
+
+def _ff(*args: str) -> None:
+    subprocess.run([FFMPEG, "-hide_banner", "-nostdin", "-y", "-v", "error", *args], check=True)
+
+
+@pytest.fixture(scope="session")
+def recording(tmp_path_factory) -> dict:
+    """A 12 s fake recording: a screen that shows a fake key and email from 4 s to 8 s, a camera
+    test pattern, and a mic with speech-like tone bursts separated by silence."""
+    if not FFMPEG:
+        pytest.skip("ffmpeg not available")
+    d = tmp_path_factory.mktemp("rec")
+    font = next(
+        (
+            p
+            for p in (
+                "/System/Library/Fonts/Supplemental/Arial.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            )
+            if Path(p).exists()
+        ),
+        None,
+    )
+    if not font:
+        pytest.skip("no font for drawtext")
+    (d / "key.txt").write_text(f"api_key={FAKE_KEY}")
+    (d / "mail.txt").write_text(f"Contact {FAKE_EMAIL}")
+    (d / "plain.txt").write_text("Weekly review of the queue")
+    draw = lambda tf, y, en: (  # noqa: E731
+        f"drawtext=fontfile={font}:textfile={tf}:fontsize=34:fontcolor=black:x=80:y={y}:enable='{en}'"
+    )
+    vf = ",".join(
+        [
+            draw(d / "plain.txt", 120, "1"),
+            draw(d / "key.txt", 300, "between(t,4,8)"),
+            draw(d / "mail.txt", 420, "between(t,4,8)"),
+        ]
+    )
+    _ff(
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=white:s=1280x720:r=60:d=12",
+        "-vf",
+        vf,
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        str(d / "display.mp4"),
+    )
+    _ff(
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=s=640x360:r=30:d=12",
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        str(d / "camera.mp4"),
+    )
+    vol = "if(between(t,1,3)+between(t,5,7)+between(t,9,11),0.6,0)"
+    _ff(
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=f=220:d=12",
+        "-af",
+        f"volume='{vol}':eval=frame",
+        "-ac",
+        "1",
+        "-ar",
+        "48000",
+        str(d / "mic.wav"),
+    )
+    return {"dir": d, "screen": d / "display.mp4", "camera": d / "camera.mp4", "mic": d / "mic.wav"}
+
+
+@pytest.fixture
+def studio_root(tmp_path, monkeypatch) -> Path:
+    root = tmp_path / "studio"
+    monkeypatch.setenv("STUDIO_ROOT", str(root))
+    monkeypatch.setenv("STUDIO_PRIVATE_TERMS", str(tmp_path / "no-terms.txt"))
+    monkeypatch.setenv("STUDIO_RESERVE_GB", "0")
+    return root
+
+
+def fake_words(path: Path) -> None:
+    """A Whisper-shaped transcript for the tone bursts (what a speaker 'said')."""
+    segs = []
+    for a, text in ((1.0, "hello and welcome"), (5.0, "um this is the queue"), (9.0, "thanks for watching")):
+        words, t = [], a
+        for wd in text.split():
+            words.append({"start": round(t, 2), "end": round(t + 0.5, 2), "word": " " + wd})
+            t += 0.55
+        segs.append({"start": a, "end": t, "text": text, "words": words})
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"segments": segs}))

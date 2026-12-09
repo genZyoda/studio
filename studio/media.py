@@ -1,0 +1,72 @@
+"""Small ffmpeg/ffprobe helpers shared by the steps."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+from . import config
+
+
+def probe(path: Path) -> dict:
+    t = config.tools()
+    out = subprocess.run(
+        [
+            t.ffprobe,
+            "-v",
+            "error",
+            "-show_entries",
+            "stream=codec_type,width,height,r_frame_rate,sample_rate,channels:format=duration",
+            "-of",
+            "json",
+            str(path),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    return json.loads(out)
+
+
+def duration(path: Path) -> float:
+    return float(probe(path)["format"]["duration"])
+
+
+def video_info(path: Path) -> dict:
+    for s in probe(path).get("streams", []):
+        if s.get("codec_type") == "video":
+            num, _, den = s.get("r_frame_rate", "30/1").partition("/")
+            return {"width": int(s["width"]), "height": int(s["height"]), "fps": float(num) / float(den or 1)}
+    raise SystemExit(f"no video stream in {path}")
+
+
+def ff(*args: str) -> list[str]:
+    """An ffmpeg command line with quiet, non-interactive defaults."""
+    return [config.tools().ffmpeg, "-hide_banner", "-nostdin", "-y", "-v", "error", *args]
+
+
+def esc_filter_path(p: Path | str) -> str:
+    """Escape a path for use inside an ffmpeg filter argument."""
+    s = str(p)
+    for ch in ("\\", ":", "'", ",", "[", "]", ";"):
+        s = s.replace(ch, "\\" + ch)
+    return s
+
+
+def between(ranges: list[tuple[float, float]], var: str = "t") -> str:
+    """An ffmpeg expression true inside any [a, b) range."""
+    if not ranges:
+        return "0"
+    return "+".join(f"between({var},{a:.4f},{b - 0.0005:.4f})" for a, b in ranges)
+
+
+def font() -> str:
+    for p in (
+        "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+        "/System/Library/Fonts/Helvetica.ttc",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    ):
+        if Path(p).exists():
+            return p
+    return ""

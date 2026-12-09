@@ -1,0 +1,184 @@
+"""privacy-scan and privacy-report.
+
+privacy-scan samples the screen recording (2 fps, reduced to 1280 px wide, keeping only frames
+that changed since the last kept one, plus one every 10 s), reads each frame's text with macOS
+Vision OCR and flags private information. Only hits are stored (masked), never the OCR text,
+and frames with no hits are deleted straight away.
+
+privacy-report turns the flags into a local HTML page; `studio review` serves it so the
+owner's choices are saved to privacy/decisions.json, which the render reads.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+from pathlib import Path
+
+from .. import config, heavy, media
+from ..privacy import build_flags
+from ..privacy_rules import Rules, line_severity
+from ..workdir import Work, read_json, write_json
+from . import Step, register
+
+SAMPLE_FPS = 2
+SAMPLE_WIDTH = 1280
+MAX_GAP_FRAMES = 20  # force a fresh read at least every 10 s
+
+
+def _params(w: Work) -> dict:
+    p = w.plan.get("privacy", {})
+    terms = config.private_terms_file()
+    return {
+        "fps": p.get("sample_fps", SAMPLE_FPS),
+        "width": p.get("sample_width", SAMPLE_WIDTH),
+        "level": p.get("ocr", "accurate"),
+        "terms": terms.read_text() if terms.exists() else "",
+        "rules_version": 3,
+    }
+
+
+def _extract_frames(w: Work, p: dict) -> list[dict]:
+    """Sample frames with ffmpeg; returns [{"file", "t"}]."""
+    fdir = w / "privacy" / "frames"
+    index = w / "privacy" / "frames.json"
+    if index.exists():
+        return read_json(index)
+    fdir.mkdir(parents=True, exist_ok=True)
+    for old in fdir.glob("*.jpg"):
+        old.unlink()
+    log = w.log("privacy-scan")
+    vf = f"fps={p['fps']},scale={p['width']}:-2,mpdecimate=max={MAX_GAP_FRAMES},showinfo"
+    heavy.run(
+        media.ff(
+            "-v",
+            "info",
+            "-threads",
+            str(config.FFMPEG_THREADS),
+            "-i",
+            w.source["screen"],
+            "-t",
+            str(w.source["duration"]),
+            "-map",
+            "0:v:0",
+            "-vf",
+            vf,
+            "-fps_mode",
+            "passthrough",
+            "-q:v",
+            "4",
+            str(fdir / "%06d.jpg"),
+        ),
+        log,
+    )
+    times = [float(m) for m in re.findall(r"\bpts_time:\s*([0-9.]+)", log.read_text().split("$ ")[-1])]
+    files = sorted(fdir.glob("*.jpg"))
+    if len(files) != len(times):
+        raise SystemExit(f"privacy-scan: {len(files)} frames but {len(times)} timestamps; see {log}")
+    frames = [{"file": f.name, "t": round(t, 3)} for f, t in zip(files, times, strict=True)]
+    write_json(index, frames)
+    return frames
+
+
+def _ocr(path: Path, level: str) -> list[tuple[str, float, list[float]]]:
+    from ocrmac import ocrmac  # macOS only
+
+    try:
+        import objc
+
+        with objc.autorelease_pool():
+            return ocrmac.OCR(str(path), recognition_level=level, language_preference=["en-US"]).recognize()
+    except ImportError:
+        return ocrmac.OCR(str(path), recognition_level=level).recognize()
+
+
+def _scan(w: Work) -> None:
+    p = _params(w)
+    frames = _extract_frames(w, p)
+    sw, sh = w.source["screen_size"]
+    rules = Rules.load(config.private_terms_file())
+    hits_path = w / "privacy" / "hits.jsonl"
+    done = {}
+    if hits_path.exists():
+        for line in hits_path.read_text().splitlines():
+            if line.strip():
+                rec = json.loads(line)
+                done[rec["file"]] = rec
+    fdir = w / "privacy" / "frames"
+    with open(hits_path, "a") as out:
+        for i, fr in enumerate(frames):
+            if fr["file"] in done:
+                continue
+            img = fdir / fr["file"]
+            hits = []
+            if img.exists():
+                for text, _conf, (x, y, bw, bh) in _ocr(img, p["level"]):
+                    found = rules.classify(text)
+                    if not line_severity(found):
+                        continue
+                    box = [round(x * sw), round((1 - y - bh) * sh), round((x + bw) * sw), round((1 - y) * sh)]
+                    for h in found:
+                        hits.append(
+                            {
+                                "kind": h.kind,
+                                "severity": h.severity,
+                                "label": h.label,
+                                "masked": h.masked,
+                                "box": box,
+                            }
+                        )
+            rec = {"file": fr["file"], "t": fr["t"], "hits": hits}
+            out.write(json.dumps(rec) + "\n")
+            out.flush()
+            done[fr["file"]] = rec
+            if not hits and img.exists():
+                img.unlink()  # nothing private here: don't keep a copy of the screen
+            if i % 50 == 0:
+                print(
+                    f"[studio] privacy-scan: read {i + 1}/{len(frames)} frames", file=sys.stderr, flush=True
+                )
+    recs = [done[f["file"]] for f in frames if f["file"] in done]
+    dur = w.source["duration"]
+    for a, b in zip(recs, recs[1:] + [None], strict=True):
+        a["until"] = b["t"] if b else dur
+    flags = build_flags(recs, dur)
+    write_json(
+        w / "privacy" / "flags.json",
+        {"version": 1, "screen_size": [sw, sh], "frames_read": len(recs), "flags": flags},
+    )
+
+
+register(
+    Step(
+        name="privacy-scan",
+        summary="read the screen with OCR and flag private information",
+        run=_scan,
+        inputs=lambda w: [Path(w.source["screen"])],
+        outputs=lambda w: [w / "privacy" / "flags.json"],
+        params=_params,
+        heavy=True,
+        need_gb=2.0,
+    )
+)
+
+
+# ----------------------------------------------------------------------------- report
+
+
+def _report(w: Work) -> None:
+    from ..report import write_report
+
+    write_report(w)
+
+
+register(
+    Step(
+        name="privacy-report",
+        summary="write the privacy report (HTML) with a screenshot of every flag",
+        run=_report,
+        inputs=lambda w: [w / "privacy" / "flags.json"],
+        optional_inputs=lambda w: [w / "cut" / "timeline.json"],
+        outputs=lambda w: [w / "privacy" / "report.html"],
+    )
+)

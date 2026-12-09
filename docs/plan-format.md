@@ -1,0 +1,68 @@
+# plan/edit.json
+
+The editorial plan: what goes in the video and in what order. A person or an agent writes it;
+studio never guesses at editorial choices beyond tightening pauses. Every moment is named in
+**source seconds** (seconds into the recording), so the plan stays valid when the cut changes.
+
+Without a plan, `studio make` writes a default one: the whole recording, tightened, no mascot.
+
+```json
+{
+  "version": 1,
+  "title": "Working title",
+
+  "program": [
+    {"type": "source", "name": "hook", "ranges": [[1297.5, 1306.0], [1346.1, 1378.6]]},
+    {"type": "card", "name": "title", "duration": 3, "text": "Big title", "subtitle": "smaller line"},
+    {"type": "source", "name": "body", "ranges": [[28.3, 1492.1]],
+     "exclude": [[69.6, 110.5], [288.0, 318.7]]},
+    {"type": "card", "name": "onboarding", "duration": 5, "text": "Onboarding goes here", "background": "0xF5C400",
+     "color": "black"}
+  ],
+
+  "tighten": {"silence": true, "fillers": true, "threshold": 0.04, "margin": 0.2, "max_gap": 0.35},
+
+  "mascot": {"name": "my-mascot", "parts": ["hook", "body"], "fps": 15, "size": 512, "chunk_seconds": 20},
+
+  "captions": {"burn": false},
+
+  "privacy": {"pending": "blur", "manual": [{"t0": 300, "t1": 310, "x": 0, "y": 0, "w": 400, "h": 80}]},
+
+  "output": {"file": "video.mp4", "video_bitrate": "10M"},
+
+  "clips": [
+    {"name": "purpose", "source_in": 1346.1, "source_out": 1378.6, "part": "body", "post": "Suggested post text",
+     "vertical": true}
+  ],
+
+  "chapters": [
+    {"title": "Why I built this", "source_time": 1297.5, "part": "hook"},
+    {"title": "Onboarding", "card": "onboarding"},
+    {"title": "The back office", "source_time": 120.0, "part": "body"}
+  ],
+
+  "thumbnails": [{"source_time": 1350.0, "part": "body", "text": "Short line"}],
+
+  "youtube": {"titles": ["..."], "description": "...", "tags": ["..."]},
+  "tweets": ["draft one", "draft two"],
+
+  "transcribe": {"model": "mlx-community/whisper-large-v3-turbo", "language": "en"}
+}
+```
+
+## Fields
+
+- **program** (required): parts in the order they play. A `source` part keeps its `ranges`
+  minus its `exclude`s; the same source seconds may appear in two parts (a cold-open hook
+  reused in the body). A `card` is a full-screen title for `duration` seconds.
+- **tighten**: removes dead air (auto-editor, `threshold` and `margin`) and filler words
+  ("um", "uh"), but never cuts inside a word: every transcribed word is kept with a little
+  padding, and pauses shorter than `max_gap` stay in.
+- **mascot**: `name` is a folder under the mascots folder. `parts` limits where it appears
+  (default: every source part). It always sits where the recording's camera bubble sat.
+- **captions.burn**: burn captions into the video. The SRT sidecar is always written.
+- **privacy.pending**: what to do with flags still waiting for review when rendering:
+  `blur` (default, safe) or `keep`. `manual` adds blur boxes by hand (source seconds, screen
+  pixels).
+- **part** on clips, chapters and thumbnails picks which use of a moment you mean when the
+  same source seconds appear in two parts.
