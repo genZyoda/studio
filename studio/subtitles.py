@@ -53,7 +53,9 @@ def corrected(cs: list[Cue], replace: dict[str, str] | None) -> list[Cue]:
 
     # One pass with every key as an alternative (longest first), so a fix is never rewritten by
     # a later one.
-    lower = {k.lower(): v for k, v in replace.items()}
+    lower = {k.lower(): v for k, v in replace.items() if k.strip()}
+    if not lower:
+        return cs
     keys = sorted(lower, key=len, reverse=True)
     pat = re.compile(r"(?<![\w-])(" + "|".join(re.escape(k) for k in keys) + r")(?![\w-])", re.I)
     for c in cs:

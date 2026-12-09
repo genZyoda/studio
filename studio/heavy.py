@@ -41,7 +41,7 @@ HEAVY_PATTERNS = (
     "ffmpeg",
     "tesseract",
 )
-SCRIPT_PATTERNS = {"inference.py", "lp_worker", "whisper_worker", "mlx_whisper"}
+EXECUTABLES = {"ffmpeg", "tesseract"}  # matched by process name; the rest are Python scripts
 
 
 def total_memory() -> int:
@@ -121,19 +121,25 @@ def other_heavy_processes() -> list[str]:
     mine = _own_family()
     found = []
     for pat in HEAVY_PATTERNS:
+        if pat in EXECUTABLES:
+            pids = subprocess.run(["pgrep", "-x", pat], capture_output=True, text=True).stdout.split()
+            for pid in pids:
+                if pid.isdigit() and int(pid) not in mine:
+                    found.append(f"{pid} {pat}")
+            continue
         out = subprocess.run(["pgrep", "-fl", pat], capture_output=True, text=True).stdout
         for line in out.splitlines():
             pid, _, cmd = line.partition(" ")
-            if not pid.isdigit() or int(pid) in mine:
-                continue
-            exe = Path(cmd.split(" ", 1)[0]).name
-            if pat in SCRIPT_PATTERNS:
-                if not exe.startswith("python") and exe != pat:
-                    continue
-            elif not exe.startswith(pat):
-                continue
-            found.append(line.strip()[:160])
+            if pid.isdigit() and int(pid) not in mine and is_script_run(cmd, pat):
+                found.append(line.strip()[:160])
     return found
+
+
+def is_script_run(cmd: str, script: str) -> bool:
+    """Is `cmd` a Python (any build, e.g. .../Python.app/.../Python) running `script`?"""
+    name = re.escape(script.removesuffix(".py"))
+    runs = re.search(rf"(^|[\s/]){name}(\.py)?(\s|$)", cmd)
+    return bool(runs) and bool(re.search(r"python[0-9.]*(\s|$)", cmd[: runs.start() + 1], re.I))
 
 
 @contextlib.contextmanager
@@ -271,17 +277,32 @@ def time_prefix() -> list[str]:
 
 
 def kill_group(proc: subprocess.Popen, grace: float = 10) -> None:
-    """SIGTERM the process group, then SIGKILL whatever is left after `grace` seconds."""
+    """SIGTERM the process group, then SIGKILL whatever is left after `grace` seconds.
+
+    Waits for the whole group, not just its leader: /usr/bin/time exits at once on SIGTERM while
+    the tool under it may still be shutting down.
+    """
+    pgid = proc.pid
     for sig, wait_s in ((signal.SIGTERM, grace), (signal.SIGKILL, 5)):
         try:
-            os.killpg(proc.pid, sig)
+            os.killpg(pgid, sig)
         except (ProcessLookupError, PermissionError):
-            return
-        try:
-            proc.wait(timeout=wait_s)
-            return
-        except subprocess.TimeoutExpired:
-            continue
+            break
+        deadline = time.monotonic() + wait_s
+        while time.monotonic() < deadline:
+            try:
+                proc.wait(timeout=0.2)
+            except subprocess.TimeoutExpired:
+                pass
+            try:
+                os.killpg(pgid, 0)
+            except (ProcessLookupError, PermissionError):
+                return
+            time.sleep(0.1)
+    try:
+        proc.wait(timeout=1)
+    except subprocess.TimeoutExpired:
+        pass
 
 
 def exit_on_sigterm() -> None:

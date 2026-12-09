@@ -66,7 +66,12 @@ def _reset_if_stale(w: Work, key: str) -> None:
 def frame_times(showinfo_log: str) -> dict[int, float]:
     """{frame number: seconds} from ffmpeg showinfo output."""
     pat = r"\bn:\s*(\d+)\s+pts:\s*-?\d+\s+pts_time:\s*([0-9.]+)"
-    return {int(n): float(t) for n, t in re.findall(pat, showinfo_log)}
+    out: dict[int, float] = {}
+    for n, t in re.findall(pat, showinfo_log):
+        if int(n) in out:  # the filter graph was rebuilt (e.g. a resolution change): numbers restart
+            raise SystemExit("privacy-scan: frame numbers restarted in ffmpeg's output; can't time frames")
+        out[int(n)] = float(t)
+    return out
 
 
 def _extract_frames(w: Work, p: dict) -> list[dict]:
@@ -84,6 +89,8 @@ def _extract_frames(w: Work, p: dict) -> list[dict]:
         media.ff(
             "-v",
             "info",
+            "-reinit_filter",
+            "0",
             "-threads",
             str(config.FFMPEG_THREADS),
             "-i",

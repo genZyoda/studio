@@ -7,6 +7,7 @@ generic locations under the user's home folder.
 
 from __future__ import annotations
 
+import math
 import os
 import shutil
 from dataclasses import dataclass
@@ -96,7 +97,10 @@ RESERVE_GB = float(os.environ.get("STUDIO_RESERVE_GB", "8"))
 # recommended maximum working set). LivePortrait needs far less than this.
 def _ratio(env: str, default: str) -> str:
     try:
-        return str(min(max(float(os.environ.get(env, default)), 0.05), 1.0))
+        v = float(os.environ.get(env, default))
+        if not math.isfinite(v):
+            return default
+        return str(min(max(v, 0.05), 1.0))
     except ValueError:
         return default
 

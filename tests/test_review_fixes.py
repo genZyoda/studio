@@ -181,13 +181,54 @@ def test_tool_paths_under_the_studio_folder_still_count_as_heavy(monkeypatch):
             stdout = ""
 
         r = R()
-        if cmd[:2] == ["pgrep", "-fl"] and cmd[2] == "ffmpeg":
-            r.stdout = "99999 ffmpeg -i /Users/x/Movies/studio/rec/screen.mp4 out.mp4\n"
+        if cmd == ["pgrep", "-x", "ffmpeg"]:
+            r.stdout = "99999\n"
         return r
 
     monkeypatch.setattr(heavy.subprocess, "run", fake_run)
-    assert heavy.other_heavy_processes() and "ffmpeg" in heavy.other_heavy_processes()[0]
-    assert Path(heavy.__file__).exists()
+    assert heavy.other_heavy_processes() == ["99999 ffmpeg"]
+
+
+def test_python_workers_count_as_heavy_whatever_the_python_build():
+    from studio.heavy import is_script_run
+
+    fw = "/opt/homebrew/Cellar/python@3.11/3.11.9/Frameworks/Python.framework/Versions/3.11/Resources/Python.app/Contents/MacOS/Python"
+    assert is_script_run(
+        f"{fw} /Users/x/studio/studio/lp_worker.py /Users/x/Movies/studio/a/mascot/lp-jobs.json", "lp_worker"
+    )
+    assert is_script_run(
+        "/Users/x/tools/video-venv/bin/python /x/studio/whisper_worker.py in.wav", "whisper_worker"
+    )
+    assert is_script_run("/Users/x/My Tools/venv/bin/python3.13 -u inference.py -s a.png", "inference.py")
+    assert not is_script_run("vim /x/studio/lp_worker.py", "lp_worker")
+    assert not is_script_run("/usr/bin/python3 -m pytest tests/test_lp_worker_stuff.py", "lp_worker")  # fmt: skip
+
+
+def test_kill_group_waits_for_the_whole_group(tmp_path):
+    """/usr/bin/time exits at once on SIGTERM; the tool under it may take a while to stop."""
+    from studio import heavy
+
+    slow = (
+        "import signal,time,os,sys; signal.signal(signal.SIGTERM, lambda *a: (time.sleep(1.5), sys.exit(0)));"
+        f"open({str(tmp_path / 'pid')!r},'w').write(str(os.getpid())); time.sleep(60)"
+    )
+    proc = subprocess.Popen([*heavy.time_prefix(), sys.executable, "-c", slow], start_new_session=True)
+    for _ in range(100):
+        if (tmp_path / "pid").exists() and (tmp_path / "pid").read_text():
+            break
+        time.sleep(0.1)
+    child = int((tmp_path / "pid").read_text())
+    heavy.kill_group(proc, grace=10)
+    with pytest.raises(ProcessLookupError):
+        os.kill(child, 0)
+
+
+def test_frame_numbers_that_restart_are_refused():
+    from studio.steps.privacy import frame_times
+
+    log = "n:   0 pts: 0 pts_time:0 \nn:   1 pts: 3 pts_time:1.5 \nn:   0 pts: 9 pts_time:4.5 \n"
+    with pytest.raises(SystemExit):
+        frame_times(log)
 
 
 FF = shutil.which("ffmpeg") or "/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg"

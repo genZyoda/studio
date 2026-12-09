@@ -103,7 +103,11 @@ def build_graph(w: Work, tl: dict, st: dict, boxes: list[dict], card_dir: Path) 
         sel = "+".join(f"between(t,{s['src_start'] - eps:.4f},{s['src_end'] - eps:.4f})" for s in segs)
         # Source time on a fixed 30 fps grid (repeating the last frame across a VFR gap), so the
         # blurs line up with source seconds and every part has exactly its kept length.
-        parts = [f"[{idx}:v]setpts=PTS+{start:.6f}/TB", f"fps={FPS}:start_time={start:.6f}"]
+        parts = [
+            f"[{idx}:v]setpts=PTS+{start:.6f}/TB",
+            f"trim=end={s1 + 1:.4f}",  # ends the decode here: select alone keeps reading to EOF
+            f"fps={FPS}:start_time={start:.6f}",
+        ]
         parts += _delogo_chain(boxes, s0, s1)
         parts += [
             f"select='{sel}'",

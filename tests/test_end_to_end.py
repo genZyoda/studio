@@ -126,10 +126,12 @@ def test_make_end_to_end(recording, studio_root):
         assert steps.state(w, "privacy-scan")[0] == "done"
 
 
-def test_heavy_lock_is_exclusive(studio_root):
+def test_heavy_lock_is_exclusive(studio_root, monkeypatch):
     import fcntl
 
     from studio import heavy
+
+    monkeypatch.setattr(heavy, "other_heavy_processes", lambda: [])  # the lock, not the machine
 
     with heavy.heavy_slot("one", 0.0):
         with open(config.lock_path(), "a+") as fh, pytest.raises(BlockingIOError):
