@@ -376,10 +376,12 @@ def test_make_respects_a_dropped_clip_and_the_chosen_thumbnail(recording, studio
     assert read_json(w / "kit" / "kit.json")["thumbnail"] == "thumb02.jpg"
 
     # Keeping it again brings the parked files back without encoding them again.
+    parked_at = (w / "clips" / "dropped" / "one-16x9.mp4").stat().st_mtime_ns
     decisions.save(w, {"clips": {"one": "keep"}, "thumbnail": {"file": "thumb02.jpg", "text": "Beta"}})
     steps.run_step(w, "clips")
     assert [c["name"] for c in read_json(w / "clips" / "clips.json")["clips"]] == ["one", "two"]
-    assert (w / "clips" / "one-16x9.mp4").exists()
+    assert (w / "clips" / "one-16x9.mp4").stat().st_mtime_ns == parked_at  # moved back, not re-encoded
+    assert "parked" not in read_json(w / "clips" / "clips.json")
 
     m = build(w)
     assert (
@@ -448,3 +450,19 @@ def test_a_candidate_without_privacy_inherits_edits_and_bad_blurs_are_ignored(tm
     assert priv["pending"] == "blur"  # the broken plan doesn't say keep, so pending stays blurred
     (w / "plan" / "broken.json").unlink()
     assert w.plan["privacy"]["pending"] == "keep"  # every plan (auto through edit's) says keep
+
+
+def test_a_redrawn_picked_thumbnail_makes_the_kit_stale(tmp_path):
+    """Thumbnails redrawn with the same list (same files, same words) still refresh kit/thumbnail.jpg."""
+    w = _work(tmp_path, {"edit": _plan()})
+    write_json(w / "cut" / "timeline.json", {"duration": 60.0, "segments": []})
+    write_json(w / "thumbs" / "thumbnails.json", {"thumbnails": [{"file": "thumb01.jpg", "text": "One"}]})
+    (w / "thumbs" / "thumb01.jpg").write_bytes(b"old picture")
+    kit = steps.get("kit")
+    unpicked = kit.optional_inputs(w)
+    assert w / "thumbs" / "thumb01.jpg" not in unpicked  # no pick: the pictures don't matter
+    decisions.save(w, {"thumbnail": {"file": "thumb01.jpg", "text": "One"}})
+    _, before = steps.state(w, "kit")
+    (w / "thumbs" / "thumb01.jpg").write_bytes(b"new picture, same name and words")
+    _, after = steps.state(w, "kit")
+    assert before != after

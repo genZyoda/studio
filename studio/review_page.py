@@ -13,10 +13,11 @@ from __future__ import annotations
 import html
 import json
 import re
+import shlex
 import sys
 from pathlib import Path
 
-from . import decisions, planning
+from . import decisions, owner_requests, planning, stills
 from .timeline import fmt_clock, map_range, words_from_whisper
 from .workdir import Work, read_json
 
@@ -289,7 +290,7 @@ def build(w: Work, with_states: bool = True) -> dict:
     if (w / "clips").exists():
         outputs.append(str(w / "clips"))
 
-    return {
+    m = {
         "name": w.name,
         "title": str(plan.get("title") or w.name),
         "workdir": str(w.path),
@@ -310,7 +311,10 @@ def build(w: Work, with_states: bool = True) -> dict:
         "metrics": _metrics(w),
         "outputs": outputs,
         "decisions": dec,
+        "requests": owner_requests.load(w),
     }
+    stills.attach(w, m)  # the frame stills already cut (studio review and make cut the rest)
+    return m
 
 
 def _shell(p: Path) -> str:
@@ -379,12 +383,23 @@ def summary(w: Work, m: dict | None = None) -> str:
         lines.append(f"Video: {m['video']['path']}")
     if m["stale"]:
         lines.append(f"Decisions not rendered yet: {m['make_cmd']}")
+    new = [r for r in m.get("requests") or [] if r["status"] == "new"]
+    if new:
+        lines.append(f"\n{len(new)} new {'request' if len(new) == 1 else 'requests'} from the review page:")
+        for r in new:
+            where = " · ".join(
+                x for x in (fmt_clock(r["video_t"]) if r["video_t"] is not None else "", r["label"]) if x
+            )
+            lines.append(f"- {'[' + where + '] ' if where else ''}{r['text']}")
+        ids = " ".join(shlex.quote(r["id"]) for r in new if r["id"])
+        lines.append(f"Once you've picked them up: studio review {_shell(w.path)} --handled {ids or 'all'}")
     return "\n".join(lines)
 
 
 def write_static(w: Work, m: dict | None = None) -> Path:
     """review/index.html: the page as a plain file (read-only)."""
     m = build(w) if m is None else m
+    stills.attach(w, m, make=True)
     out = w / "review" / "index.html"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(page_html(m, nonce=""))

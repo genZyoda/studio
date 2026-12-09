@@ -4,36 +4,82 @@
 from its owner. It is built so an agent's status message can be one line plus this command.
 
 ```sh
-studio review ~/Movies/studio/<name>          # serve it and open the browser
+studio review ~/Movies/studio/<name>            # serve it and open the browser
 studio review ~/Movies/studio/<name> --no-open
-studio review ~/Movies/studio/<name> --summary  # print what needs you and exit
+studio review ~/Movies/studio/<name> --summary  # print what needs you, and new requests, and exit
+studio review ~/Movies/studio/<name> --handled <id>...  # mark the requests --summary listed as picked up
+studio review --stop                            # stop review mode (every work folder, or name one)
 ```
+
+## Review mode (no commands)
+
+Set `auto_review = true` in the owner's studio config (`~/.config/studio/config.toml`, or the file
+`STUDIO_CONFIG` names; off by default). Then every `studio make` ends by opening review mode: it
+starts `studio review` in the background, detached from the terminal, and opens the browser on the
+page. There is one review server per work folder, recorded in `review/server.json` (pid, port and
+token; owner-only permissions). Starting review mode again, or running `studio review` by hand,
+reuses it: an open page notices the new render within a few seconds and reloads (or, if you're
+typing or the video is playing, offers a Reload button), and the browser is opened again only if
+no page is open. The server stops on `studio review --stop`, or by itself after
+`STUDIO_REVIEW_IDLE_HOURS` (default 4) with no page open. A broken config file never fails a make:
+review mode just stays off, with a note. `STUDIO_AUTO_REVIEW=0|1` overrides the setting.
 
 ## The page
 
-- **Needs you**: the open decisions and checks, with how many are left. Each item has a play
-  button for its exact moment and the buttons that decide it; decided items fold away with an
-  Undo. Items:
-  - privacy flags not reviewed yet (amber flags in the cut), one item with "Blur all" or one by one;
+One dark editing bay, then a coloured band per part:
+
+- **The bay**: the rendered video large (captions, chapters, the current chapter's name on it), a
+  **timeline** under it with a frame from every chapter and lanes marking the checks, privacy flags
+  and clips (hover for the frame and time, click to jump), and **Needs you** beside it. The top bar
+  counts what's left ("7 things left to decide"), with one segment per decision.
+- **Needs you**: one card per open decision or check, coloured by kind, with a frame from that
+  moment in the video (or the recording, for a check outside the cut). Click a card to jump the
+  video there and box its span on the timeline; decide it and the next card is ready. Decided cards
+  fold away with an Undo. Cards:
+  - privacy flags not reviewed yet (amber flags in the cut), one card with "Blur all" or one by one;
   - checks a planner or agent asked for (`listen`, `check`, `privacy`): "Sounds right" or "Needs a
     fix" with an optional note, or for privacy, "Draw a blur box" (drag it over the recording; it
     is blurred for the check's whole span) or "Fine as is";
   - which edit to ship, when there is more than one candidate plan;
   - which thumbnail to use, when there is more than one.
-- **Video**: the rendered output with captions and chapters, and a strip under it marking the
-  checks (top lane) and the privacy flags (bottom lane). Click anywhere on it to jump.
 - **Edits**: every candidate plan (`plan/<name>.json`; not `draft.json` or `*.prev.json`) side by
   side: length, parts, how it opens and ends, its clips, and the overlap that
-  `studio plan --compare` computes. "Pick this edit" chooses the plan studio renders. If it isn't
-  rendered yet, the page says so and shows the `studio make` command. Nothing renders from the page.
-- **Clips**: each clip plays in 16:9 and 9:16, with its hook and post text; keep or drop it.
-- **Thumbnails**: pick one.
-- **Upload kit**: titles, description with chapters, chapters, tags and post drafts, each with a
-  copy button.
+  `studio plan --compare` computes. "Ship this edit" chooses the plan studio renders. If it isn't
+  rendered yet, the page says so. Nothing renders from the page.
+- **Clips**: each clip plays in a phone frame (9:16) or a wide one (16:9), with its post text;
+  keep or drop it.
+- **Thumbnails**: shown as they'd look in a feed, with the first title; click one to use it.
+- **Upload kit**: a YouTube watch page built from the kit (the picked thumbnail, a title you can
+  switch between the options, the description with chapters), then the chapters, tags and post
+  drafts, each with a copy button.
 - **Privacy**: the privacy report, with the original recording.
 - **Footer**: total time, each step's time and peak memory, and the output paths.
 
-When decisions have changed since the last `studio make`, a banner says so with the command.
+When decisions have changed since the last `studio make`, a banner says so.
+
+### Frame stills
+
+The frames on the cards, the timeline and the clip posters are cut with ffmpeg when the page is
+served (and when `studio make` writes `review/index.html`) and cached in `review/stills/`. Each
+file's name hashes the file it came from (path, size, modification time) and the moment, so a new
+render gets new frames and stills nothing uses are removed. They never leave the machine.
+
+## Tell Claude: `review/requests.json`
+
+"Tell Claude what to change" is in the top bar (for anything, with the video's current time) and on
+every card and clip (prefilled with that moment's time). Each message saves to
+`review/requests.json`:
+
+```json
+{"version": 1, "requests": [
+  {"id": "a1b2c3d4", "at": "2026-01-01T12:00:00+0000", "text": "At 14:23: say it more slowly",
+   "item": "check:c1a2b3c4d5e", "label": "Listen: ...", "video_t": 863.1, "status": "new"}
+]}
+```
+
+`studio review <workdir> --summary` (and the end of `studio make`) lists the new ones for the
+agent; `studio review <workdir> --handled <id>...` marks the ones it listed as picked up (`all` for every new one). Nothing is sent anywhere: the file
+is the hand-off.
 
 ## Decisions: `review/decisions.json`
 
@@ -93,7 +139,9 @@ The server listens on 127.0.0.1 only. Every request needs the random token in th
 foreign Origin. The page is built on each load with a fresh script nonce and a Content Security
 Policy that allows nothing from outside the server; everything is inline, and all text from plans
 and agents is inserted as text, never as HTML. Files are served only from fixed folders of the work
-folder.
+folder. `review/server.json` holds the token, so it is written owner-only. Review mode's
+`/api/shutdown` (what `--stop` calls) needs the same token, Host and Origin checks as every other
+POST.
 
 ## As a plain file
 

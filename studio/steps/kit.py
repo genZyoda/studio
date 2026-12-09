@@ -113,6 +113,14 @@ def _run(w: Work) -> None:
     )
 
 
+def _picked_image(w: Work) -> list:
+    """The picked thumbnail's picture, so redrawing it (same list, new pixels) refreshes
+    kit/thumbnail.jpg. Nothing before a pick, so other review choices leave the kit as it is."""
+    doc = w / "thumbs" / "thumbnails.json"
+    picked = chosen_thumbnail(w, read_json(doc)["thumbnails"]) if doc.exists() else None
+    return [w / "thumbs" / picked["file"]] if picked else []
+
+
 def _params(w: Work) -> dict | None:
     """Only the picked thumbnail, and only once there is one (so other review choices, and work
     folders from before the review page, leave the kit as it is)."""
@@ -131,6 +139,7 @@ register(
             w.plan_path,
             w / "clips" / "clips.json",
             w / "thumbs" / "thumbnails.json",
+            *_picked_image(w),
         ],
         outputs=lambda w: [w / "kit" / "upload-kit.md"],
         params=_params,

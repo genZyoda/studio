@@ -178,8 +178,10 @@ def _run(w: Work) -> None:
     burned = render_settings(w)["burn_captions"]  # the master already carries captions
     vertical_cam = camera_vertical(w)
     try:
-        before = {c["name"]: c for c in read_json(cdir / "clips.json")["clips"]}
-    except (FileNotFoundError, ValueError, KeyError, TypeError):
+        doc = read_json(cdir / "clips.json")
+        # Dropped clips stay listed under "parked", so keeping one again reuses its files.
+        before = {c["name"]: c for c in list(doc.get("parked") or []) + list(doc["clips"])}
+    except (FileNotFoundError, ValueError, KeyError, TypeError, AttributeError):
         before = {}
     video_fp = file_fingerprint(video)
     index = []
@@ -300,8 +302,10 @@ def _run(w: Work) -> None:
             )
             item["files"].append(out_v.name)
         index.append(item)
-    _park(cdir, {_name(c, i) for i, c in enumerate(_all_clips(w))} - {x["name"] for x in index})
-    write_json(cdir / "clips.json", {"clips": index})
+    gone = {_name(c, i) for i, c in enumerate(_all_clips(w))} - {x["name"] for x in index}
+    _park(cdir, gone)
+    parked = [before[n] for n in sorted(gone) if n in before and before[n].get("key")]
+    write_json(cdir / "clips.json", {"clips": index, **({"parked": parked} if parked else {})})
 
 
 register(
