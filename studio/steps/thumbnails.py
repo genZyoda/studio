@@ -3,9 +3,9 @@
 plan.thumbnails: [{"source_time": 650.0, "part": "body", "text": "Short line"}]
 Without a list, three frames are taken at 20 %, 50 % and 80 % of the video.
 
-With the speaker's camera as the presenter (and no mascot), the face is drawn large in the bottom
-right corner, from the camera at that moment, over the small bubble, and the text sits in a band
-at the top, so it never covers the face.
+With the speaker's camera as the presenter (and no mascot), the face is drawn large, from the
+camera at that moment, in the bubble's corner and over it, and the text sits in a band at the top
+(at the bottom when the bubble is at the top), so it never covers the face.
 """
 
 from __future__ import annotations
@@ -21,11 +21,31 @@ from .render import _mask, bubble_geometry, camera_crop
 from .render import _settings as render_settings
 
 TW, TH = 1280, 720
-FACE, FACE_MARGIN = 440, 40
+FACE = 440
 
 
 def _list(w: Work) -> list[dict]:
     return list(w.plan.get("thumbnails") or [])
+
+
+def face_box(layout: dict) -> tuple[int, int, int]:
+    """(x, y, radius) of the big face on a TW x TH thumbnail: it takes the corner (or edge centre) the
+    bubble sits in, a pixel past the bubble's own edges, with corners no rounder than the bubble's,
+    so the small bubble already in the frame is covered whole."""
+    bx, by, side, radius = bubble_geometry(layout, TW, TH)
+
+    def place(where: str, start: int, length: int, near: str) -> int:
+        if where == near:
+            pos = start - 1
+        elif where == "center":
+            pos = start + (side - FACE) // 2
+        else:
+            pos = start + side + 1 - FACE
+        return min(max(pos, 0), length - FACE)
+
+    x = place(layout.get("x", "right"), bx, TW, "left")
+    y = place(layout.get("y", "bottom"), by, TH, "top")
+    return x, y, max(radius - 2, 1)
 
 
 def big_face(w: Work) -> bool:
@@ -42,7 +62,7 @@ def _inputs(w: Work) -> list[Path]:
 
 def _params(w: Work) -> object:
     # The layout is in the fingerprint only when it applies, so other videos keep theirs.
-    return {"list": _list(w), "face": "large"} if big_face(w) else _list(w)
+    return {"list": _list(w), "face": "large-in-corner"} if big_face(w) else _list(w)
 
 
 def _run(w: Work) -> None:
@@ -53,8 +73,8 @@ def _run(w: Work) -> None:
     wanted = _list(w) or [{"program_time": tl["duration"] * f} for f in (0.2, 0.5, 0.8)]
     face = big_face(w)
     if face:
-        _, _, s0, r0 = bubble_geometry(w.source.get("camera_layout", {}), 1920, 1080)
-        face_mask = _mask(w, FACE, max(int(round(r0 * FACE / s0)), 1))
+        fx, fy, fr = face_box(w.source.get("camera_layout", {}))
+        face_mask = _mask(w, FACE, fr)
     out = []
     for i, t in enumerate(wanted, 1):
         if "program_time" in t:
@@ -64,7 +84,9 @@ def _run(w: Work) -> None:
         if p is None:
             continue
         src_t = to_source(tl, p) if face else None
-        band = 0.0 if src_t is not None else 0.70  # the text's band: top beside a big face, else bottom
+        # The text's band: away from a big face (top, unless the bubble is at the top), else the bottom.
+        top_face = (w.source.get("camera_layout") or {}).get("y") == "top"
+        band = 0.0 if src_t is not None and not top_face else 0.70
         vf = f"scale={TW}:{TH}"
         if t.get("text"):
             tf = tdir / f"thumb{i:02d}.txt"
@@ -86,7 +108,7 @@ def _run(w: Work) -> None:
                 # landing after the master's would let overlay pass the master through without it.
                 f"[0:v]setpts=0,{vf}[bg];[1:v]setpts=0,crop={cw}:{ch},scale={FACE}:{FACE}:flags=lanczos,"
                 f"format=yuva420p[cv];[2:v]setpts=0,format=gray,scale={FACE}:{FACE}[ck];[cv][ck]alphamerge[face]"
-                f";[bg][face]overlay=x=W-w-{FACE_MARGIN}:y=H-h-{FACE_MARGIN}"
+                f";[bg][face]overlay=x={fx}:y={fy}"
             )
             cmd = media.ff(
                 "-ss", f"{p:.3f}", "-i", str(video),

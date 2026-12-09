@@ -317,3 +317,19 @@ def test_thumbnails_draw_the_face_large_with_the_camera(tmp_path, studio_root, m
          "-f", "rawvideo", "-pix_fmt", "gray", "-"], capture_output=True, check=True,
     ).stdout  # fmt: skip
     assert abs(px[0] - gray[0]) > 5
+
+
+@pytest.mark.parametrize("x", ["left", "center", "right"])
+@pytest.mark.parametrize("y", ["top", "center", "bottom"])
+def test_the_big_thumbnail_face_covers_the_bubble(x, y):
+    from studio.steps.thumbnails import FACE, TH, TW, face_box
+
+    layout = {"x": x, "y": y, "size": 30.0, "rounding": 100.0}
+    fx, fy, fr = face_box(layout)
+    assert 0 <= fx <= TW - FACE and 0 <= fy <= TH - FACE
+    # The master's bubble, scaled from 1920x1080 to the thumbnail, rounded outward.
+    bx, by, side, br = render.bubble_geometry(layout, 1920, 1080)
+    k = TW / 1920
+    x0, y0, x1, y1 = int(bx * k), int(by * k), -(-(bx + side) * k // 1), -(-(by + side) * k // 1)
+    assert fx <= x0 and fy <= y0 and x1 <= fx + FACE and y1 <= fy + FACE
+    assert fr <= br * k  # corners no rounder than the bubble's, so its corner can't peek out
