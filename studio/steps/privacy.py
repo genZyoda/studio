@@ -63,6 +63,15 @@ def _reset_if_stale(w: Work, key: str) -> None:
     stamp.write_text(key + "\n")
 
 
+def scan_filter(screen_size: list[int], fps: int, width: int) -> str:
+    """Sampling filter with ONE fixed output size: a recording whose size changes partway is
+    stretched to it rather than breaking the graph (-reinit_filter 0 keeps the frame numbers
+    continuous), and OCR boxes stay in screen_size coordinates, as render applies them."""
+    sw, sh = screen_size
+    height = max(2, round(width * sh / sw / 2) * 2)
+    return f"fps={fps},scale={width}:{height},mpdecimate=max={MAX_GAP_FRAMES},showinfo"
+
+
 def frame_times(showinfo_log: str) -> dict[int, float]:
     """{frame number: seconds} from ffmpeg showinfo output."""
     pat = r"\bn:\s*(\d+)\s+pts:\s*-?\d+\s+pts_time:\s*([0-9.]+)"
@@ -84,15 +93,7 @@ def _extract_frames(w: Work, p: dict) -> list[dict]:
     for old in fdir.glob("*.jpg"):
         old.unlink()
     log = w.log("privacy-scan")
-    # A fixed frame size, so a recording whose size changes partway can't break the filter graph
-    # (-reinit_filter 0 keeps the frame numbering continuous for timing).
-    sw, sh = w.source["screen_size"]
-    width = int(p["width"])
-    height = max(2, round(width * sh / sw / 2) * 2)
-    vf = (
-        f"fps={p['fps']},scale={width}:{height}:force_original_aspect_ratio=decrease,"
-        f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,mpdecimate=max={MAX_GAP_FRAMES},showinfo"
-    )
+    vf = scan_filter(w.source["screen_size"], int(p["fps"]), int(p["width"]))
     heavy.run(
         media.ff(
             "-v",

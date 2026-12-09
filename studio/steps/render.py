@@ -107,6 +107,9 @@ def build_graph(w: Work, tl: dict, st: dict, boxes: list[dict], card_dir: Path) 
             f"[{idx}:v]setpts=PTS+{start:.6f}/TB",
             f"trim=end={s1 + 1:.4f}",  # ends the decode here: select alone keeps reading to EOF
             f"fps={FPS}:start_time={start:.6f}",
+            # Blur boxes are in screen_size pixels; hold every frame to that size so they land
+            # right even if the recording's size changed partway (a no-op otherwise).
+            f"scale={src['screen_size'][0]}:{src['screen_size'][1]}",
         ]
         parts += _delogo_chain(boxes, s0, s1)
         parts += [

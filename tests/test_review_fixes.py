@@ -320,3 +320,32 @@ def test_auto_editor_counts_as_a_binary_or_a_script(monkeypatch):
     monkeypatch.setattr(heavy.subprocess, "run", fake_run)
     found = heavy.other_heavy_processes()
     assert "4242 auto-editor" in found and any(f.startswith("4243 ") for f in found)
+
+
+@needs_ffmpeg
+def test_privacy_sampling_survives_a_screen_size_change(tmp_path):
+    from studio.steps.privacy import frame_times, scan_filter
+
+    clip = tmp_path / "resize.mkv"
+    # a recording whose size changes partway: two sizes joined without re-encoding
+    a, b = tmp_path / "a.mkv", tmp_path / "b.mkv"
+    for f, size in ((a, "302x196"), (b, "384x216")):
+        subprocess.run(
+            [FF, "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc2=s={size}:r=2:d=3", "-c:v", "ffv1", str(f)],
+            check=True,
+        )  # fmt: skip
+    lst = tmp_path / "l.txt"
+    lst.write_text(f"file '{a}'\nfile '{b}'\n")
+    subprocess.run([FF, "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(lst), "-c", "copy", str(clip)],
+                   check=True)  # fmt: skip
+    out = tmp_path / "f"
+    out.mkdir()
+    r = subprocess.run(
+        [FF, "-v", "info", "-y", "-reinit_filter", "0", "-i", str(clip),
+         "-vf", scan_filter([302, 196], 2, 128).replace("mpdecimate=max=20,", ""),
+         "-fps_mode", "passthrough", str(out / "%06d.png")],
+        capture_output=True, text=True,
+    )  # fmt: skip
+    assert r.returncode == 0, r.stderr[-500:]
+    files = sorted(out.glob("*.png"))
+    assert len(files) == 12 and len(frame_times(r.stderr)) == 12
