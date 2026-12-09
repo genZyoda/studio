@@ -324,7 +324,7 @@ def test_auto_editor_counts_as_a_binary_or_a_script(monkeypatch):
 
 @needs_ffmpeg
 def test_privacy_sampling_survives_a_screen_size_change(tmp_path):
-    from studio.steps.privacy import frame_times, scan_filter
+    from studio.steps.privacy import MAX_GAP_FRAMES, frame_times, scan_filter
 
     clip = tmp_path / "resize.mkv"
     # a recording whose size changes partway: two sizes joined without re-encoding
@@ -342,10 +342,56 @@ def test_privacy_sampling_survives_a_screen_size_change(tmp_path):
     out.mkdir()
     r = subprocess.run(
         [FF, "-v", "info", "-y", "-reinit_filter", "0", "-i", str(clip),
-         "-vf", scan_filter([302, 196], 2, 128).replace("mpdecimate=max=20,", ""),
+         "-vf", scan_filter([302, 196], 2, 128).replace(f"mpdecimate=max={MAX_GAP_FRAMES},", ""),
          "-fps_mode", "passthrough", str(out / "%06d.png")],
         capture_output=True, text=True,
     )  # fmt: skip
     assert r.returncode == 0, r.stderr[-500:]
     files = sorted(out.glob("*.png"))
     assert len(files) == 12 and len(frame_times(r.stderr)) == 12
+
+
+def _two_size_clip(tmp_path: Path) -> Path:
+    """6 s at 320x200, then 6 s at 400x224, joined without re-encoding (30 fps)."""
+    a, b, clip = tmp_path / "a.mp4", tmp_path / "b.mp4", tmp_path / "two.mp4"
+    for f, size in ((a, "320x200"), (b, "400x224")):
+        subprocess.run(
+            [FF, "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc2=s={size}:r=30:d=6",
+             "-c:v", "libx264", "-pix_fmt", "yuv420p", str(f)],
+            check=True,
+        )  # fmt: skip
+    lst = tmp_path / "l.txt"
+    lst.write_text(f"file '{a}'\nfile '{b}'\n")
+    subprocess.run([FF, "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(lst), "-c", "copy", str(clip)],
+                   check=True)  # fmt: skip
+    return clip
+
+
+@needs_ffmpeg
+@pytest.mark.skipif(sys.platform != "darwin", reason="render decodes with VideoToolbox")
+def test_render_keeps_every_frame_when_the_screen_size_changes(tmp_path):
+    from studio.steps.render import build_graph
+
+    clip = _two_size_clip(tmp_path)
+    w = Work(tmp_path / "w")
+    write_json(w / "source.json", {"screen": str(clip), "screen_size": [320, 200], "camera": None})
+    program = [
+        {"type": "source", "name": "a", "ranges": [[1, 3]]},
+        {"type": "source", "name": "b", "ranges": [[4, 9]]},  # spans the size change at 6 s
+        {"type": "source", "name": "c", "ranges": [[10, 11]]},
+    ]
+    tl = build_timeline(program, 12.0, [], None, Tighten(silence=False))
+    boxes = [{"x": 10, "y": 10, "w": 50, "h": 20, "spans": [[0.0, 12.0]]}]
+    (tmp_path / "cards").mkdir()
+    inputs, graph, _ = build_graph(w, tl, {"width": 640, "height": 360}, boxes, tmp_path / "cards")
+    out = tmp_path / "o.mp4"
+    subprocess.run(
+        [FF, "-v", "error", "-y", *inputs, "-filter_complex", graph, "-map", "[base]", "-c:v", "libx264", str(out)],
+        check=True,
+    )  # fmt: skip
+    n = subprocess.run(
+        [shutil.which("ffprobe") or str(Path(FF).with_name("ffprobe")), "-v", "error", "-count_frames",
+         "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", str(out)],
+        capture_output=True, text=True, check=True,
+    ).stdout.strip()  # fmt: skip
+    assert int(n) == (2 + 5 + 1) * 30
