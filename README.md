@@ -38,8 +38,17 @@ studio make "~/Library/Application Support/so.cap.desktop/recordings/<recording>
 That creates `~/Movies/studio/<recording-name>/` and runs every step. Run it again any time:
 finished steps are skipped, and only what depends on a change runs again.
 
-- **Edit the video** by editing `plan/edit.json` in the work folder ([plan format](docs/plan-format.md)),
-  or pass `--plan my-plan.json`. Without one you get the whole recording, tightened.
+- **Let an agent edit it**: `studio plan <recording>` prepares what a model needs to decide the
+  edit (the timed transcript, the pauses, screen frames and their text) in
+  `plan/request/request.md`; the agent running studio (Claude Code, Codex, ... on your own
+  subscription) writes `plan/draft.json`, and `studio plan <workdir> --check` validates it and
+  installs it as `plan/edit.json`. It decides the cuts (retakes, false starts, tangents, each
+  with its reason), chapters, X clips with their hook lines, titles, thumbnails and where the
+  mascot appears. Then `studio make <workdir>`. See [docs/planning.md](docs/planning.md).
+- **Or edit the video yourself** in `plan/edit.json` ([plan format](docs/plan-format.md)), or pass
+  `--plan my-plan.json`. Without any plan you get the whole recording, tightened.
+- **No mascot**: `--no-mascot` (or `"mascot": "none"` in the plan) shows your own camera in the
+  bubble instead, cut on the same frames as the screen.
 - **Review privacy**: `studio review <workdir>` opens the report. Red flags (keys, emails, IDs,
   phone numbers) are blurred automatically; undo any of them. Amber flags (addresses, private
   URLs, billing screens, your own private terms) are blurred unless you choose "Leave it".
@@ -76,8 +85,9 @@ Outputs: `out/video.mp4` (1080p, H.264 on VideoToolbox, -14 LUFS) and `out/video
 
 ## Steps
 
-`prep-audio → transcribe → silence → timeline → audio → captions → privacy-scan →
-privacy-report → mascot → render → clips → thumbnails → kit`
+`prep-audio → transcribe → silence → timeline → audio → captions → privacy-scan → look →
+privacy-report → mascot → render → clips → thumbnails → kit` (`look` runs only while a plan is
+being requested)
 
 Each step reads files from the work folder and writes files into it, with no hidden state, so
 the same steps can run elsewhere (a cloud runner) unchanged. The full contract, with every

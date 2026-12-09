@@ -1,10 +1,14 @@
 # plan/edit.json
 
-The editorial plan: what goes in the video and in what order. A person or an agent writes it;
-studio never guesses at editorial choices beyond tightening pauses. Every moment is named in
+The editorial plan: what goes in the video and in what order. A person or an agent writes it
+(`studio plan` prepares what an agent needs and checks what it writes; see
+[planning.md](planning.md)); studio itself never guesses at editorial choices beyond tightening
+pauses. Every moment is named in
 **source seconds** (seconds into the recording), so the plan stays valid when the cut changes.
 
-Without a plan, `studio make` writes a default one: the whole recording, tightened, no mascot.
+Without a plan, `studio make` writes a default one: the whole recording, tightened, no mascot
+(the camera shows in its bubble). Its JSON Schema is `PLAN_SCHEMA` in `studio/planning.py`
+(`studio plan` writes it to `plan/request/schema.json`).
 
 ```json
 {
@@ -20,6 +24,11 @@ Without a plan, `studio make` writes a default one: the whole recording, tighten
      "color": "black"}
   ],
 
+  "cuts": [
+    {"source_in": 120.0, "source_out": 131.5, "kind": "retake", "why": "restarts the sentence at 131.5"},
+    {"source_in": 410.0, "source_out": 455.0, "kind": "tangent", "why": "aside about the weather"}
+  ],
+
   "tighten": {"silence": true, "fillers": true, "threshold": 0.04, "margin": 0.2, "max_gap": 0.35},
 
   "mascot": {"name": "my-mascot", "mode": "lipsync", "parts": ["hook", "body"]},
@@ -32,7 +41,7 @@ Without a plan, `studio make` writes a default one: the whole recording, tighten
 
   "clips": [
     {"name": "teaser", "source_in": 640.0, "source_out": 655.0, "part": "body", "post": "Suggested post text",
-     "vertical": true}
+     "hook": "The first line a viewer hears", "why": "why it would travel", "vertical": true}
   ],
 
   "chapters": [
@@ -41,7 +50,7 @@ Without a plan, `studio make` writes a default one: the whole recording, tighten
     {"title": "Part two", "source_time": 120.0, "part": "body"}
   ],
 
-  "thumbnails": [{"source_time": 650.0, "part": "body", "text": "Short line"}],
+  "thumbnails": [{"source_time": 650.0, "part": "body", "text": "Short line", "why": "the dashboard, full screen"}],
 
   "youtube": {"titles": ["..."], "description": "...", "tags": ["..."]},
   "tweets": ["draft one", "draft two"],
@@ -55,10 +64,17 @@ Without a plan, `studio make` writes a default one: the whole recording, tighten
 - **program** (required): parts in the order they play. A `source` part keeps its `ranges`
   minus its `exclude`s; the same source seconds may appear in two parts (a cold-open hook
   reused in the body). A `card` is a full-screen title for `duration` seconds.
+- **cuts**: the editor's reasoned cuts, removed from every source part (on top of each part's
+  `exclude`). Each has a `kind` (`retake`, `false-start`, `tangent`, `dead-end`, `repeat`,
+  `dead-air`, `off-topic`, `private`, `other`) and a one-line `why`, so a person can review the
+  edit. `studio plan --check` moves a cut edge that lands inside a word to that word's edge.
 - **tighten**: removes dead air (auto-editor, `threshold` and `margin`) and filler words
   ("um", "uh"), but never cuts inside a word: every transcribed word is kept with a little
   padding, and pauses shorter than `max_gap` stay in.
-- **mascot**: `name` is a folder under the mascots folder. `parts` limits where it appears
+- **mascot**: `"none"` means no mascot: the speaker's own camera shows in the bubble instead
+  (as it does whenever no mascot is named), cut on exactly the same frames as the screen.
+  `"camera": false` at the top level hides the bubble altogether. Otherwise `name` is a folder
+  under the mascots folder. `parts` limits where it appears
   (default: every source part). It always sits where the recording's camera bubble sat (the
   bottom-right corner without a camera). `mode` is `lipsync` (default) or `liveportrait`.
   Lipsync settings: `fps` (30), `size` (512), `bob_px` (8; 0 turns the head bob off),
@@ -71,5 +87,7 @@ Without a plan, `studio make` writes a default one: the whole recording, tighten
 - **privacy.pending**: what to do with flags still waiting for review when rendering:
   `blur` (default, safe) or `keep`. `manual` adds blur boxes by hand (source seconds, screen
   pixels).
+- **clips**: `hook` (the first line heard, word for word) and `why` (why it would travel) are
+  for the person reviewing the picks; the render uses the times, `post` goes in the upload kit.
 - **part** on clips, chapters and thumbnails picks which use of a moment you mean when the
   same source seconds appear in two parts.

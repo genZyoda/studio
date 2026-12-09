@@ -4,8 +4,8 @@ The graph, per part of the program:
   screen (seeked to the part) -> 30 fps on the source clock -> privacy blurs, each switched on
   only between its times (delogo, so the hidden pixels are replaced, not just softened)
   -> keep only the cut's seconds -> fit 1920x1080
-then cards and parts are concatenated, the mascot track is laid over the camera spot through
-a rounded mask, captions are burned in if the plan asks, and the program audio is
+then cards and parts are concatenated, the mascot track (or, with no mascot, the speaker's own
+camera, cut the same way) is laid over the camera spot through a rounded mask, captions are burned in if the plan asks, and the program audio is
 loudness-normalised (two-pass numbers from the audio step) and muxed.
 """
 
@@ -18,23 +18,44 @@ from ..privacy import blur_boxes, decide
 from ..timeline import normalize
 from ..workdir import Work, read_json, write_json
 from . import Step, register
-from .mascot import mascot_enabled
+from .mascot import mascot_conf, mascot_enabled
 
 W, H, FPS = 1920, 1080, 30
 
 
+def bubble(w: Work) -> str | None:
+    """What sits in the camera bubble: the mascot, else the speaker's own camera (`mascot: "none"`
+    or no mascot named), unless the recording has no camera, Cap hid it, or `plan.camera` is false."""
+    if mascot_enabled(w):
+        return "mascot"
+    cam = w.source.get("camera")
+    if (
+        cam
+        and Path(cam).exists()
+        and w.source.get("camera_size")
+        and not (w.source.get("camera_layout") or {}).get("hidden")
+        and w.plan.get("camera", True) is not False
+    ):
+        return "camera"
+    return None
+
+
 def _settings(w: Work) -> dict:
     out = w.plan.get("output", {})
-    return {
+    shown = bubble(w)
+    st = {
         "width": out.get("width", W),
         "height": out.get("height", H),
         "bitrate": out.get("video_bitrate", "10M"),
         "burn_captions": bool((w.plan.get("captions") or {}).get("burn", False)),
         "pending": (w.plan.get("privacy") or {}).get("pending", "blur"),
         "manual": (w.plan.get("privacy") or {}).get("manual", []),
-        "mascot": mascot_enabled(w),
+        "mascot": shown == "mascot",
         "file": out.get("file", "video.mp4"),
     }
+    if shown == "camera":  # only when on, so folders rendered before the camera bubble stay done
+        st["camera"] = True
+    return st
 
 
 def bubble_geometry(layout: dict, width: int, height: int) -> tuple[int, int, int, int]:
@@ -66,8 +87,14 @@ def build_graph(w: Work, tl: dict, st: dict, boxes: list[dict], card_dir: Path) 
     inputs: list[str] = []
     chains: list[str] = []
     labels: list[str] = []
+    cam_labels: list[str] = []
     idx = 0
     eps = 0.25 / FPS
+    cam_side = None
+    if st.get("camera"):
+        _, _, cam_side, _ = bubble_geometry(src.get("camera_layout", {}), width, height)
+        cw, ch = src["camera_size"]
+        crop = min(int(cw), int(ch))
     for item in tl["items"]:
         if item["type"] == "card":
             n = len(labels)
@@ -91,6 +118,11 @@ def build_graph(w: Work, tl: dict, st: dict, boxes: list[dict], card_dir: Path) 
                 + f",setsar=1[{lab}]"
             )
             labels.append(lab)
+            if cam_side:
+                cam_labels.append(f"c{n}")
+                chains.append(
+                    f"color=c=black:s={cam_side}x{cam_side}:r={FPS}:d={dur:.4f},format=yuv420p,setsar=1[c{n}]"
+                )
             continue
         segs = item["segments"]
         if not segs:
@@ -134,16 +166,39 @@ def build_graph(w: Work, tl: dict, st: dict, boxes: list[dict], card_dir: Path) 
         ]
         lab = f"p{len(labels)}"
         chains.append(",".join(parts) + f"[{lab}]")
+        if cam_side:
+            # The camera, cut on exactly the same frames as the screen: same seek, same clock,
+            # same select, then a centred square scaled to the bubble.
+            inputs += ["-hwaccel", "videotoolbox", *media.seek_args(s0, s1), "-i", src["camera"]]
+            idx += 1
+            cam = [
+                f"[{idx}:v]setpts=PTS+{start:.6f}/TB",
+                f"trim=end={s1 + 1:.4f}",
+                f"fps={FPS}:start_time={start:.6f}",
+                f"select='{sel}'",
+                f"setpts=N/({FPS}*TB)",
+                "tpad=stop_mode=clone:stop=-1",
+                f"trim=end_frame={n_frames}",
+                f"crop={crop}:{crop}",
+                f"scale={cam_side}:{cam_side}:flags=lanczos",
+                "format=yuv420p",
+                "setsar=1",
+            ]
+            cam_labels.append(f"c{len(labels)}")
+            chains.append(",".join(cam) + f"[c{len(labels)}]")
         labels.append(lab)
         idx += 1
     if not labels:
         raise SystemExit("render: the timeline has nothing to show (no kept seconds and no cards)")
     chains.append("".join(f"[{lab}]" for lab in labels) + f"concat=n={len(labels)}:v=1:a=0[base]")
+    if cam_labels:
+        chains.append("".join(f"[{lab}]" for lab in cam_labels) + f"concat=n={len(cam_labels)}:v=1:a=0[cam]")
     return inputs, ";".join(chains), idx
 
 
 def _mascot_on(tl: dict, w: Work) -> list[tuple[float, float]]:
-    parts = (w.plan.get("mascot") or {}).get("parts")
+    """Program spans of the source parts the bubble shows over (plan.mascot.parts, default all)."""
+    parts = mascot_conf(w.plan).get("parts")
     spans = []
     for item in tl["items"]:
         if item["type"] != "source" or (parts and item["name"] not in parts):
@@ -214,6 +269,20 @@ def _run(w: Work) -> None:
             f";[base][mascot]overlay=x={x}:y={y}:shortest=0:eof_action=pass:enable='{media.between(on)}'[vm]"
         )
         vlast = "vm"
+    elif st.get("camera"):
+        x, y, side, radius = bubble_geometry(w.source.get("camera_layout", {}), width, height)
+        mask = _mask(w, side, radius)
+        k_idx = n_video + 1
+        mask_len = f"{tl['duration'] + 1:.4f}"
+        inputs += ["-loop", "1", "-framerate", str(FPS), "-t", mask_len, "-i", str(mask)]
+        on = _mascot_on(tl, w)
+        graph += (
+            f";[cam]format=yuva420p[cv]"
+            f";[{k_idx}:v]format=gray,scale={side}:{side}[ck]"
+            f";[cv][ck]alphamerge=shortest=1[camb]"
+            f";[base][camb]overlay=x={x}:y={y}:shortest=0:eof_action=pass:enable='{media.between(on)}'[vm]"
+        )
+        vlast = "vm"
     if st["burn_captions"]:
         graph += f";[{vlast}]subtitles=filename='{media.esc_filter_path(w / 'captions' / 'program.ass')}'[vc]"
         vlast = "vc"
@@ -279,6 +348,7 @@ def _run(w: Work) -> None:
             "blur_regions": len(boxes),
             "blurs": boxes,
             "mascot": st["mascot"],
+            "camera": bool(st.get("camera")),
             "captions_burned": st["burn_captions"],
         },
     )
@@ -294,6 +364,8 @@ def _inputs(w: Work) -> list[Path]:
     ]
     if st["mascot"]:
         ins.append(w / "mascot" / "track.mp4")
+    if st.get("camera"):
+        ins.append(Path(w.source["camera"]))
     if st["burn_captions"]:
         ins.append(w / "captions" / "program.ass")
     return ins
