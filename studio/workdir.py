@@ -132,8 +132,8 @@ def safest_privacy(privacies: list[object]) -> dict:
     out = dict(dicts[0]) if dicts and dicts[0] is privacies[0] else {}
     manual: list = []
     for d in dicts:
-        for m in d.get("manual") or []:
-            if m not in manual:
+        for m in d.get("manual") or [] if isinstance(d.get("manual"), list) else []:
+            if _is_blur(m) and m not in manual:
                 manual.append(m)
     if manual:
         out["manual"] = manual
@@ -201,7 +201,11 @@ class Work:
         plan = base if name == "edit" else merge_owner_settings(read_json(self.plan_path), base)
         if is_plan_name(self.review.get("edit")):
             others = [p for p in sorted((self / "plan").glob("*.json")) if is_plan_name(p.stem)]
-            privs = [plan.get("privacy")] + [_read_dict(p).get("privacy") for p in others]
+            # A plan without privacy settings of its own renders with edit.json's.
+            privs = [plan.get("privacy")] + [
+                d.get("privacy") if isinstance(d.get("privacy"), dict) else base.get("privacy")
+                for d in map(_read_dict, others)
+            ]
             safe = safest_privacy(privs)
             if safe or "privacy" in plan:
                 plan = {**plan, "privacy": safe}

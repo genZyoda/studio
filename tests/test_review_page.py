@@ -435,3 +435,16 @@ def test_only_the_thumbnail_pick_makes_the_kit_stale(tmp_path):
     assert w / "review" / "decisions.json" not in kit.optional_inputs(w)
     decisions.save(w, {"thumbnail": {"file": "thumb01.jpg", "text": "One"}})
     assert kit.params(w) == {"thumbnail": {"file": "thumb01.jpg", "text": "One"}}
+
+
+def test_a_candidate_without_privacy_inherits_edits_and_bad_blurs_are_ignored(tmp_path):
+    edit = _plan(
+        privacy={"pending": "keep", "manual": [{"t0": 1, "t1": 2, "x": 0, "y": 0, "w": 40, "h": 40}]}
+    )
+    w = _work(tmp_path, {"edit": edit, "auto": _plan(), "broken": _plan(privacy={"manual": "oops"})})
+    decisions.save(w, {"edit": "auto"})
+    priv = w.plan["privacy"]
+    assert priv["manual"] == edit["privacy"]["manual"]  # nothing from the broken plan
+    assert priv["pending"] == "blur"  # the broken plan doesn't say keep, so pending stays blurred
+    (w / "plan" / "broken.json").unlink()
+    assert w.plan["privacy"]["pending"] == "keep"  # every plan (auto through edit's) says keep

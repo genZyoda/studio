@@ -191,7 +191,8 @@ async function push(){
   try{const r=await fetch('/api/state?token='+encodeURIComponent(token),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(dec)});
     if(!r.ok){status('Not saved ('+r.status+')',true);return}
     const j=await r.json();D.stale=j.stale||[];D.active_plan=j.active_plan;D.rendered_plan=j.rendered_plan;
-    if(sent===edits&&j.decisions){dec=j.decisions;renderAll()}  /* show what was really saved */
+    if(sent===edits&&j.decisions){const same=(a,b)=>{a={...a};b={...b};delete a.updated_at;delete b.updated_at;return JSON.stringify(a)===JSON.stringify(b)};
+      const changed=!same(j.decisions,dec);dec=j.decisions;if(changed)renderAll()}  /* show what was really saved */
     status('Saved '+new Date().toLocaleTimeString([], {hour:'numeric',minute:'2-digit'}));renderBanners();renderEdits();
   }catch(e){status('Not saved: is studio review still running?',true)}}
 async function copy(text,btn){try{await navigator.clipboard.writeText(text)}catch(e){const t=h('textarea',{},text);document.body.append(t);t.select();document.execCommand('copy');t.remove()}
