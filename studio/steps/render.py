@@ -81,7 +81,7 @@ def build_graph(w: Work, tl: dict, st: dict, boxes: list[dict], card_dir: Path) 
                     tf.write_text(item[key])
                     draw.append(
                         f"drawtext=fontfile='{media.esc_filter_path(fnt)}':textfile='{media.esc_filter_path(tf)}':"
-                        f"fontcolor={item.get('color', 'white')}:fontsize={int(height * size)}:"
+                        f"expansion=none:fontcolor={item.get('color', 'white')}:fontsize={int(height * size)}:"
                         f"x=(w-tw)/2:y=(h-th)/2+{int(height * dy)}"
                     )
             bg = item.get("background", "0x111111")
@@ -95,24 +95,30 @@ def build_graph(w: Work, tl: dict, st: dict, boxes: list[dict], card_dir: Path) 
         segs = item["segments"]
         if not segs:
             continue
-        s0 = segs[0]["src_start"]
+        s0 = min(s["src_start"] for s in segs)
         s1 = max(s["src_end"] for s in segs)
+        start = max(0.0, s0 - media.PRE_ROLL)  # decode a little early: screen recordings are VFR
         inputs += [
             "-hwaccel",
             "videotoolbox",
             "-ss",
-            f"{s0:.4f}",
+            f"{start:.4f}",
             "-t",
-            f"{s1 - s0 + 1:.4f}",
+            f"{s1 - start + 1:.4f}",
             "-i",
             src["screen"],
         ]
+        n_frames = sum(round((s["src_end"] - s["src_start"]) * FPS) for s in segs)
         sel = "+".join(f"between(t,{s['src_start'] - eps:.4f},{s['src_end'] - eps:.4f})" for s in segs)
-        parts = [f"[{idx}:v]setpts=PTS+{s0:.4f}/TB", f"fps={FPS}"]
+        # Source time on a fixed 30 fps grid (repeating the last frame across a VFR gap), so the
+        # blurs line up with source seconds and every part has exactly its kept length.
+        parts = [f"[{idx}:v]setpts=PTS+{start:.6f}/TB", f"fps={FPS}:start_time={start:.6f}"]
         parts += _delogo_chain(boxes, s0, s1)
         parts += [
             f"select='{sel}'",
             f"setpts=N/({FPS}*TB)",
+            "tpad=stop_mode=clone:stop=-1",
+            f"trim=end_frame={n_frames}",
             f"scale={width}:{height}:force_original_aspect_ratio=decrease:flags=lanczos",
             f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black",
             "format=yuv420p",
@@ -122,6 +128,8 @@ def build_graph(w: Work, tl: dict, st: dict, boxes: list[dict], card_dir: Path) 
         chains.append(",".join(parts) + f"[{lab}]")
         labels.append(lab)
         idx += 1
+    if not labels:
+        raise SystemExit("render: the timeline has nothing to show (no kept seconds and no cards)")
     chains.append("".join(f"[{lab}]" for lab in labels) + f"concat=n={len(labels)}:v=1:a=0[base]")
     return inputs, ";".join(chains), idx
 
@@ -251,9 +259,6 @@ def _run(w: Work) -> None:
     )
     heavy.run(cmd, w.log("render"))
     part.replace(out)
-    srt = w / "captions" / "program.srt"
-    if srt.exists():
-        out.with_suffix(".srt").write_text(srt.read_text())
     write_json(
         rdir / "render.json",
         {

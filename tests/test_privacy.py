@@ -29,7 +29,7 @@ def test_uncertain_things_are_review():
 def test_ordinary_text_is_clean():
     for line in [
         "Weekly review of the queue",
-        "Install agent-economy from GitHub",
+        "Install the example app from GitHub",
         "Approve",
         "README.md",
         "github.com/someone/project",

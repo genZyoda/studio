@@ -1,7 +1,7 @@
 """clips: short social clips cut from the finished video, captions burned in, 16:9 and 9:16.
 
 Each clip in plan.clips names its moment in SOURCE seconds (so it survives re-cuts):
-  {"name": "purpose", "source_in": 1297.5, "source_out": 1340.0, "part": "body",
+  {"name": "teaser", "source_in": 640.0, "source_out": 655.0, "part": "body",
    "post": "suggested post text", "vertical": true}
 """
 
@@ -10,10 +10,11 @@ from __future__ import annotations
 import re
 
 from .. import heavy, media
-from ..subtitles import cues, to_ass
-from ..timeline import map_range, program_words, words_from_whisper
+from ..subtitles import corrected, cues, to_ass
+from ..timeline import map_range, program_words, segments, words_from_whisper
 from ..workdir import Work, read_json, write_json
 from . import Step, register
+from .captions import replacements
 from .render import _settings as render_settings
 
 
@@ -23,6 +24,18 @@ def _clips(w: Work) -> list[dict]:
 
 def _name(c: dict, i: int) -> str:
     return re.sub(r"[^a-z0-9]+", "-", str(c.get("name") or f"clip{i + 1}").lower()).strip("-")
+
+
+def _first_part(tl: dict, a: float, b: float) -> str | None:
+    """The first part (in program order) that uses these source seconds.
+
+    The same moment can be in the cut twice (a hook that reappears in the body); without this, a
+    clip would stretch from the hook to the body.
+    """
+    for s in segments(tl):
+        if min(b, s["src_end"]) > max(a, s["src_start"]):
+            return s["part"]
+    return None
 
 
 def _run(w: Work) -> None:
@@ -35,13 +48,14 @@ def _run(w: Work) -> None:
     index = []
     for i, c in enumerate(_clips(w)):
         name = _name(c, i)
-        spans = map_range(tl, float(c["source_in"]), float(c["source_out"]), c.get("part"))
+        part = c.get("part") or _first_part(tl, float(c["source_in"]), float(c["source_out"]))
+        spans = map_range(tl, float(c["source_in"]), float(c["source_out"]), part)
         if not spans:
             print(f"[studio] clips: {name} is not in the cut, skipping")
             continue
         a, b = spans[0][0], spans[-1][1]
         clip_words = [x for x in words if x.start >= a - 0.05 and x.end <= b + 0.05]
-        cs = cues(clip_words, max_chars=28, max_dur=2.4)
+        cs = corrected(cues(clip_words, max_chars=28, max_dur=2.4), replacements(w))
         ass_h = cdir / f"{name}-16x9.ass"
         ass_h.write_text(to_ass(cs, 1920, 1080, font_size=64, offset=a))
         out_h = cdir / f"{name}-16x9.mp4"
@@ -127,7 +141,11 @@ register(
             w / "transcript" / "words.json",
         ],
         outputs=lambda w: [w / "clips" / "clips.json"],
-        params=lambda w: {"clips": _clips(w), "burned": render_settings(w)["burn_captions"]},
+        params=lambda w: {
+            "clips": _clips(w),
+            "burned": render_settings(w)["burn_captions"],
+            "replace": replacements(w),
+        },
         heavy=True,
         need_gb=2.0,
         enabled=lambda w: bool(_clips(w)),

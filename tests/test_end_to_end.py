@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import shutil
 import subprocess
 
@@ -131,11 +132,39 @@ def test_heavy_lock_is_exclusive(studio_root):
     from studio import heavy
 
     with heavy.heavy_slot("one", 0.0):
-        with open(studio_root / ".heavy.lock", "a+") as fh, pytest.raises(BlockingIOError):
+        with open(config.lock_path(), "a+") as fh, pytest.raises(BlockingIOError):
             fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def test_stopping_a_step_stops_its_tool(studio_root, tmp_path):
+    """A SIGTERM'd step must not leave its tool running outside the lock."""
+    import signal
+    import subprocess
+    import sys
+    import time
+
+    marker = tmp_path / "child.pid"
+    code = (
+        "import sys; from pathlib import Path; from studio import heavy; heavy.exit_on_sigterm();"
+        f"heavy.run([sys.executable, '-c', \"import os,time; open({str(marker)!r},'w').write(str(os.getpid()));"
+        f' time.sleep(60)"], Path({str(tmp_path / "log.txt")!r}))'
+    )
+    proc = subprocess.Popen([sys.executable, "-c", code])
+    for _ in range(100):
+        if marker.exists() and marker.read_text():
+            break
+        time.sleep(0.1)
+    child = int(marker.read_text())
+    proc.send_signal(signal.SIGTERM)
+    proc.wait(timeout=30)
+    time.sleep(0.5)
+    with pytest.raises(ProcessLookupError):
+        os.kill(child, 0)
 
 
 def test_no_tmp_paths_in_defaults(monkeypatch):
     monkeypatch.delenv("STUDIO_ROOT", raising=False)
+    monkeypatch.delenv("STUDIO_LOCK", raising=False)
     assert "/tmp" not in str(config.studio_root())
+    assert "/tmp" not in str(config.lock_path())
     assert shutil.which("python3")

@@ -58,7 +58,7 @@ def between(ranges: list[tuple[float, float]], var: str = "t") -> str:
     """An ffmpeg expression true inside any [a, b) range."""
     if not ranges:
         return "0"
-    return "+".join(f"between({var},{a:.4f},{b - 0.0005:.4f})" for a, b in ranges)
+    return "+".join(f"between({var},{a - 0.0005:.4f},{b - 0.0005:.4f})" for a, b in ranges)
 
 
 def font() -> str:
@@ -70,3 +70,28 @@ def font() -> str:
         if Path(p).exists():
             return p
     return ""
+
+
+PRE_ROLL = 2.0  # seconds decoded before a cut so a screen recording's last frame before it is known
+
+
+def seek_args(a: float, b: float) -> list[str]:
+    """Input options to read source seconds [a, b) with some pre-roll (pair with cfr_chain)."""
+    start = max(0.0, a - PRE_ROLL)
+    return ["-ss", f"{start:.4f}", "-t", f"{b - start + 1:.4f}"]
+
+
+def cfr_chain(a: float, b: float, fps: int) -> str:
+    """Exactly round((b-a)*fps) frames of source seconds [a, b), at a constant frame rate.
+
+    Screen recordings have a variable frame rate (a frame only when something changes), so after
+    a seek the first decoded frame can come well after `a`. Decoding from a little earlier and
+    letting `fps` repeat frames on a fixed grid keeps every part its exact length; tpad + trim
+    make the count exact even when the source ends early.
+    """
+    start = max(0.0, a - PRE_ROLL)
+    n = round((b - a) * fps)
+    return (
+        f"setpts=PTS+{start:.6f}/TB,fps={fps}:start_time={start:.6f},"
+        f"trim=start={a - 0.25 / fps:.6f},setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop=-1,trim=end_frame={n}"
+    )

@@ -32,6 +32,8 @@ class Step:
     need_gb: float = 1.0  # memory the step needs on top of the reserve
     optional_inputs: Callable[[Work], list[Path]] = field(default=lambda w: [])
     enabled: Callable[[Work], bool] = lambda w: True
+    # Drops the step's own resume caches; `--force` calls it so a forced step starts from scratch.
+    clean: Callable[[Work], None] = lambda w: None
 
 
 REGISTRY: dict[str, Step] = {}
@@ -112,6 +114,8 @@ def run_step(work: Work, name: str, force: bool = False, wait: bool = True) -> d
     missing = [str(p) for p in step.inputs(work) if not Path(p).exists()]
     if missing:
         raise SystemExit(f"{name}: missing inputs: {', '.join(missing)}")
+    if force:
+        step.clean(work)
     free_before = heavy.free_memory_percent()
     t0 = time.monotonic()
     print(f"[studio] {name}: {step.summary}", file=sys.stderr, flush=True)
@@ -141,7 +145,8 @@ def run_step(work: Work, name: str, force: bool = False, wait: bool = True) -> d
     missing_out = [str(o) for o in outputs if not Path(o).exists()]
     if missing_out:
         raise SystemExit(f"{name}: finished but did not write: {', '.join(missing_out)}")
-    _, fp = state(work, name)  # inputs may include files this step wrote (e.g. decisions)
+    # Record the fingerprint taken BEFORE the run: an input edited while the step ran (a review
+    # decision, a plan change) must leave the step stale, not look already applied.
     work.mark_done(name, fp, outputs, metrics)
     write_json(work / "metrics" / f"{name}.json", metrics)
     print(f"[studio] {name}: done in {wall:.0f} s", file=sys.stderr, flush=True)
@@ -163,10 +168,23 @@ def run_isolated(work: Work, name: str, force: bool = False) -> dict | None:
     cmd = [sys.executable, "-m", "studio", "step", name, str(work.path)] + (["--force"] if force else [])
     timed = ["/usr/bin/time", "-l", *cmd] if Path("/usr/bin/time").exists() else cmd
     t0 = time.monotonic()
-    proc = subprocess.run(timed, stderr=subprocess.PIPE, text=True)
+    proc = subprocess.Popen(timed, stderr=subprocess.PIPE, text=True, bufsize=1)
+    kept: list[str] = []
+    try:
+        assert proc.stderr is not None
+        for line in proc.stderr:  # show progress (and lock or memory waits) as it happens
+            if _is_time_line(line):
+                kept.append(line)
+            else:
+                sys.stderr.write(line)
+                sys.stderr.flush()
+        proc.wait()
+    except BaseException:
+        proc.terminate()  # the step process kills its own tool's process group on SIGTERM
+        proc.wait()
+        raise
     wall = time.monotonic() - t0
-    err = proc.stderr
-    sys.stderr.write("".join(line + "\n" for line in err.splitlines() if not _is_time_line(line)))
+    err = "".join(kept)
     if proc.returncode != 0:
         raise SystemExit(f"step {name} failed (exit {proc.returncode})")
     mfile = work / "metrics" / f"{name}.json"

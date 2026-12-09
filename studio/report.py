@@ -82,6 +82,7 @@ def write_report(w: Work) -> Path:
         "screen": Path(w.source["screen"]).as_uri(),
         "screen_size": doc["screen_size"],
         "frames_read": doc.get("frames_read"),
+        "pending": "keep" if (w.plan.get("privacy") or {}).get("pending") == "keep" else "blur",
         "flags": rows,
     }
     out = w / "privacy" / "report.html"
@@ -133,8 +134,8 @@ const token=new URLSearchParams(location.search).get('token')||'';
 let decisions={};
 const v=document.getElementById('v');v.src=served?'/media/screen':D.screen;
 const fmt=t=>{t=Math.max(0,t);const m=Math.floor(t/60),s=Math.floor(t%60);return m+':'+String(s).padStart(2,'0')};
-function state(f){const d=decisions[f.id];if(d)return d;return 'blur'}
-function label(f){const d=decisions[f.id];if(f.severity==='auto')return d==='keep'?'Not blurred':'Blurred';return d==='keep'?'Left as is':d==='blur'?'Blurred (confirmed)':'Pending: blurred by default'}
+function state(f){const d=decisions[f.id];if(d)return d;return f.severity==='auto'?'blur':D.pending}
+function label(f){const d=decisions[f.id];if(f.severity==='auto')return d==='keep'?'Not blurred':'Blurred';return d==='keep'?'Left as is':d==='blur'?'Blurred (confirmed)':(D.pending==='keep'?'Pending: left as is unless you blur it':'Pending: blurred by default')}
 async function save(){
   const body=JSON.stringify({version:1,flags:decisions});
   if(served){const r=await fetch('/api/decisions?token='+encodeURIComponent(token),{method:'POST',headers:{'content-type':'application/json'},body});

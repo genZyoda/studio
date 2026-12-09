@@ -36,11 +36,11 @@ the recording's duration. A cloud runner rewrites those paths to wherever it put
 | silence | yes, ~1.5 GB | audio/mic48k.wav | cut/speech.json (auto-editor's loud sections, seconds) |
 | timeline | no | source.json, plan/edit.json, transcript/words.json, cut/speech.json | cut/timeline.json |
 | audio | no | audio/mic48k.wav, cut/timeline.json | audio/program.wav, audio/loudness.json |
-| captions | no | cut/timeline.json, transcript/words.json | captions/program.srt, captions/program.ass |
+| captions | no | cut/timeline.json, transcript/words.json | captions/program.srt, captions/program.ass, out/video.srt |
 | privacy-scan | yes, ~2 GB | screen | privacy/flags.json (+ frames/ with flagged frames only, hits.jsonl) |
 | privacy-report | no | privacy/flags.json, cut/timeline.json (optional) | privacy/report.html, privacy/thumbs/ |
 | mascot | yes, ~6 GB | cut/timeline.json, camera, mascot images | mascot/track.mp4 (program length, 15 fps) |
-| render | yes, ~4 GB | screen, cut/timeline.json, audio/program.wav, audio/loudness.json, mascot/track.mp4, privacy/flags.json + decisions.json, captions/program.ass (if burned) | out/video.mp4, out/video.srt, render/render.json |
+| render | yes, ~4 GB | screen, cut/timeline.json, audio/program.wav, audio/loudness.json, mascot/track.mp4, privacy/flags.json + decisions.json, captions/program.ass (if burned) | out/video.mp4, render/render.json |
 | clips | yes, ~2 GB | out/video.mp4, cut/timeline.json, transcript/words.json | clips/*.mp4, clips/clips.json |
 | thumbnails | no | out/video.mp4, cut/timeline.json | thumbs/*.jpg, thumbs/thumbnails.json |
 | kit | no | cut/timeline.json, plan/edit.json, clips/clips.json, thumbs/thumbnails.json | kit/upload-kit.md |
@@ -69,12 +69,12 @@ animated chunk by a hash of its content, so a stopped run picks up at the next c
 {
   "version": 1,
   "quantum": 0.0666667,
-  "duration": 1160.4,
-  "source_duration": 1493.2,
+  "duration": 690.0,
+  "source_duration": 720.0,
   "items": [
-    {"type": "source", "name": "hook", "segments": [{"src_start": 1297.6, "src_end": 1305.93, "prog_start": 0.0}]},
-    {"type": "card", "name": "title", "prog_start": 40.2, "duration": 3.0, "text": "...", "subtitle": "..."},
-    {"type": "source", "name": "body", "segments": [{"src_start": 28.4, "src_end": 36.8, "prog_start": 43.2}]}
+    {"type": "source", "name": "hook", "segments": [{"src_start": 600.0, "src_end": 608.4, "prog_start": 0.0}]},
+    {"type": "card", "name": "title", "prog_start": 23.4, "duration": 3.0, "text": "...", "subtitle": "..."},
+    {"type": "source", "name": "body", "segments": [{"src_start": 10.0, "src_end": 18.4, "prog_start": 26.4}]}
   ]
 }
 ```

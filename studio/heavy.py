@@ -19,6 +19,7 @@ import contextlib
 import fcntl
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -31,7 +32,15 @@ from . import config
 GB = 1024**3
 
 # Processes that mean another heavy video job is already running on this machine.
-HEAVY_PATTERNS = ("inference.py", "lp_worker", "mlx_whisper", "auto-editor", "ffmpeg", "tesseract")
+HEAVY_PATTERNS = (
+    "inference.py",
+    "lp_worker",
+    "whisper_worker",
+    "mlx_whisper",
+    "auto-editor",
+    "ffmpeg",
+    "tesseract",
+)
 
 
 def total_memory() -> int:
@@ -89,16 +98,28 @@ def available_bytes() -> int:
     return pages * page
 
 
+def _own_family() -> set[int]:
+    """This process, its ancestors' chain up to `studio make`, and all its descendants."""
+    pids = {os.getpid(), os.getppid()}
+    frontier = [os.getpid()]
+    while frontier:
+        out = subprocess.run(["pgrep", "-P", str(frontier.pop())], capture_output=True, text=True).stdout
+        for tok in out.split():
+            if tok.isdigit() and int(tok) not in pids:
+                pids.add(int(tok))
+                frontier.append(int(tok))
+    return pids
+
+
 def other_heavy_processes() -> list[str]:
-    me = os.getpid()
+    """Heavy video processes that aren't ours, including tools a killed step left running."""
+    mine = _own_family()
     found = []
     for pat in HEAVY_PATTERNS:
         out = subprocess.run(["pgrep", "-fl", pat], capture_output=True, text=True).stdout
         for line in out.splitlines():
             pid, _, cmd = line.partition(" ")
-            if not pid.isdigit() or int(pid) == me:
-                continue
-            if "pgrep" in cmd or "studio" in cmd and "lp_worker" not in cmd:
+            if not pid.isdigit() or int(pid) in mine or "pgrep" in cmd:
                 continue
             found.append(line.strip()[:160])
     return found
@@ -107,9 +128,8 @@ def other_heavy_processes() -> list[str]:
 @contextlib.contextmanager
 def heavy_slot(step: str, need_gb: float, wait: bool = True, max_wait_s: float = 3 * 3600) -> Iterator[None]:
     """Hold the machine-wide heavy lock while a heavy step runs."""
-    root = config.studio_root()
-    root.mkdir(parents=True, exist_ok=True)
-    lock_path = root / ".heavy.lock"
+    lock_path = config.lock_path()
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
     with open(lock_path, "a+") as fh:
         started = time.monotonic()
         announced = False
@@ -118,7 +138,7 @@ def heavy_slot(step: str, need_gb: float, wait: bool = True, max_wait_s: float =
                 fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
             except BlockingIOError:
-                if not wait:
+                if not wait or time.monotonic() - started > max_wait_s:
                     raise SystemExit(f"{step}: another heavy studio step holds {lock_path}") from None
                 if not announced:
                     _say(f"{step}: waiting for another heavy studio step to finish")
@@ -211,7 +231,14 @@ def run(
         err.flush()
         out = open(stdout, "wb") if stdout else subprocess.DEVNULL
         try:
-            proc = subprocess.run(timed, stderr=err, stdout=out, env=env, cwd=cwd)
+            # Its own process group, so stopping the step stops the tool (and anything it started)
+            # instead of leaving it running outside the lock.
+            proc = subprocess.Popen(timed, stderr=err, stdout=out, env=env, cwd=cwd, start_new_session=True)
+            try:
+                proc.wait()
+            except BaseException:
+                _kill_group(proc)
+                raise
         finally:
             if stdout:
                 out.close()
@@ -222,6 +249,28 @@ def run(
     USAGE.add(Path(str(cmd[0])).name, foot, rss, seconds)
     if proc.returncode != 0:
         raise SystemExit(f"{Path(str(cmd[0])).name} failed (exit {proc.returncode}); see {log}")
+
+
+def _kill_group(proc: subprocess.Popen) -> None:
+    for sig, grace in ((signal.SIGTERM, 10), (signal.SIGKILL, 5)):
+        try:
+            os.killpg(proc.pid, sig)
+        except (ProcessLookupError, PermissionError):
+            return
+        try:
+            proc.wait(timeout=grace)
+            return
+        except subprocess.TimeoutExpired:
+            continue
+
+
+def exit_on_sigterm() -> None:
+    """Turn SIGTERM into SystemExit, so `finally` blocks run and a tool's group is stopped."""
+
+    def handler(signum, frame):
+        raise SystemExit(128 + signum)
+
+    signal.signal(signal.SIGTERM, handler)
 
 
 def _tail(path: Path, n: int) -> str:

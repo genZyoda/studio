@@ -42,6 +42,25 @@ def cues(
     return out
 
 
+def corrected(cs: list[Cue], replace: dict[str, str] | None) -> list[Cue]:
+    """Fix names the transcriber gets wrong: {"cloud code": "Claude Code", ...}.
+
+    Whole words, case-insensitive, longest first. A phrase split across two cues isn't fixed.
+    """
+    if not replace:
+        return cs
+    import re
+
+    pats = [
+        (re.compile(rf"(?<![\w-]){re.escape(k)}(?![\w-])", re.I), v)
+        for k, v in sorted(replace.items(), key=lambda kv: -len(kv[0]))
+    ]
+    for c in cs:
+        for pat, v in pats:
+            c.text = pat.sub(lambda _m, v=v: v, c.text)
+    return cs
+
+
 def _ts(t: float, sep: str = ",") -> str:
     t = max(0.0, t)
     ms = int(round(t * 1000))

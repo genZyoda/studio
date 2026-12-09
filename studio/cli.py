@@ -8,7 +8,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from . import config, steps
+from . import config, heavy, steps
 from .steps.prep import describe_cap, describe_files, init_work, slug
 from .steps.timeline_step import default_plan
 from .workdir import Work, read_json, write_json
@@ -217,4 +217,5 @@ def main(argv: list[str] | None = None) -> None:
     a = p.parse_args(argv)
     if a.cmd == "mascots" and a.add and not a.image:
         p.error("--add needs --image")
+    heavy.exit_on_sigterm()
     a.fn(a)

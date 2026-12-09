@@ -104,6 +104,7 @@ def recording(tmp_path_factory) -> dict:
 def studio_root(tmp_path, monkeypatch) -> Path:
     root = tmp_path / "studio"
     monkeypatch.setenv("STUDIO_ROOT", str(root))
+    monkeypatch.setenv("STUDIO_LOCK", str(tmp_path / "heavy.lock"))
     monkeypatch.setenv("STUDIO_PRIVATE_TERMS", str(tmp_path / "no-terms.txt"))
     monkeypatch.setenv("STUDIO_RESERVE_GB", "0")
     return root

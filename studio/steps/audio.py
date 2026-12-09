@@ -1,6 +1,7 @@
 """audio: assemble the program's audio from the mic, sample-exact, and measure its loudness.
 
-Streams segment by segment through Python's wave module, so memory stays at one segment.
+Streams through Python's wave module in blocks of a few seconds, so memory stays small however
+long a segment is.
 Each joint gets a 5 ms fade so cuts never click. Cards are silence.
 """
 
@@ -18,14 +19,25 @@ from ..workdir import Work, read_json, write_json
 from . import Step, register
 
 FADE_S = 0.005
+BLOCK_S = 5.0
 
 
-def _fade(buf: array.array, n: int) -> None:
-    n = min(n, len(buf) // 2)
-    for i in range(n):
-        g = i / n
-        buf[i] = int(buf[i] * g)
-        buf[-1 - i] = int(buf[-1 - i] * g)
+def _copy_faded(src: wave.Wave_read, out: wave.Wave_write, a: int, n: int, total: int, fade: int, block: int):
+    """Copy n frames from position a, faded in and out over `fade` frames, a block at a time."""
+    fade = min(fade, n // 2)
+    src.setpos(min(a, total))
+    done = 0
+    while done < n:
+        k = min(block, n - done)
+        data = array.array("h", src.readframes(k))
+        if len(data) < k:
+            data.extend([0] * (k - len(data)))
+        for i in range(done, min(done + k, fade)):  # fade in: only the segment's first frames
+            data[i - done] = int(data[i - done] * (i / fade))
+        for i in range(max(done, n - fade), done + k):  # fade out: only its last frames
+            data[i - done] = int(data[i - done] * ((n - 1 - i) / fade))
+        out.writeframes(data.tobytes())
+        done += k
 
 
 def assemble(src_wav, out_wav, timeline: dict) -> float:
@@ -49,12 +61,7 @@ def assemble(src_wav, out_wav, timeline: dict) -> float:
                 a = round(s["src_start"] / QUANTUM) * q
                 b = round(s["src_end"] / QUANTUM) * q
                 n = b - a
-                src.setpos(min(a, total))
-                data = array.array("h", src.readframes(n))
-                if len(data) < n:
-                    data.extend([0] * (n - len(data)))
-                _fade(data, int(FADE_S * sr))
-                out.writeframes(data.tobytes())
+                _copy_faded(src, out, a, n, total, int(FADE_S * sr), int(BLOCK_S * sr))
                 written += n
         return written / sr
 

@@ -24,8 +24,10 @@ import os
 from pathlib import Path
 
 from .. import config, heavy, media
+from ..media import cfr_chain as _cfr_chain
+from ..media import seek_args as _seek_args
 from ..timeline import QUANTUM, segments
-from ..workdir import Work, read_json, write_json
+from ..workdir import Work, file_fingerprint, read_json, write_json
 from . import Step, register
 
 LP_WORKER = Path(__file__).resolve().parent.parent / "lp_worker.py"
@@ -60,11 +62,17 @@ def _settings(w: Work) -> dict:
     name = mascot_name(w)
     d, spec = mascot_spec(name)
     lp = {**LP_DEFAULTS, **spec.get("liveportrait", {}), "source_max_dim": s["size"]}
+    image = d / spec["image"]
+    still = d / spec.get("still", spec["image"])
+    cam = w.source.get("camera")
     return {
         **s,
         "name": name,
-        "image": str(d / spec["image"]),
-        "still": str(d / spec.get("still", spec["image"])),
+        "image": str(image),
+        "still": str(still),
+        "image_fp": file_fingerprint(image) if image.exists() else "",
+        "still_fp": file_fingerprint(still) if still.exists() else "",
+        "camera_fp": file_fingerprint(Path(cam)) if cam and Path(cam).exists() else "",
         "liveportrait": lp,
     }
 
@@ -84,8 +92,14 @@ def plan_chunks(tl: dict, chunk_s: float, parts: set[str] | None) -> list[dict]:
             continue
         a, b, p = s["src_start"], s["src_end"], s["prog_start"]
         while b - a > 1e-6:
-            if cur is None or abs(cur["prog_end"] - p) > 1e-6 or cur["dur"] >= chunk_s - 1e-6:
-                cur = {"prog_start": p, "prog_end": p, "dur": 0.0, "ranges": []}
+            if (
+                cur is None
+                or abs(cur["prog_end"] - p) > 1e-6
+                or cur["dur"] >= chunk_s - 1e-6
+                or cur["part"] != s["part"]
+                or a < cur["ranges"][-1][1] - 1e-6  # a jump back in the recording starts a new chunk
+            ):
+                cur = {"prog_start": p, "prog_end": p, "dur": 0.0, "ranges": [], "part": s["part"]}
                 chunks.append(cur)
             take = min(b - a, chunk_s - cur["dur"])
             take = round(take / QUANTUM) * QUANTUM or (b - a)
@@ -98,13 +112,17 @@ def plan_chunks(tl: dict, chunk_s: float, parts: set[str] | None) -> list[dict]:
 
 
 def _chunk_id(chunk: dict, st: dict) -> str:
+    """Named by content: the ranges, the settings and the image, camera and still FILES' contents
+    (not their paths), so replacing a mascot image re-animates instead of reusing old chunks."""
     key = json.dumps(
         {
             "r": chunk["ranges"],
             "lp": st["liveportrait"],
-            "img": st["image"],
+            "img": st["image_fp"],
+            "cam": st["camera_fp"],
             "fps": st["fps"],
             "h": st["driving_height"],
+            "v": 2,
         },
         sort_keys=True,
     )
@@ -116,32 +134,26 @@ def _frames(seconds: float, fps: int) -> int:
 
 
 def _driving_clip(w: Work, chunk: dict, out: Path, st: dict) -> None:
-    """Cut the camera to this chunk's kept seconds, at the mascot's frame rate."""
+    """Cut the camera to this chunk's kept seconds, at the mascot's frame rate, with exactly one
+    frame per 1/fps of kept time (each range cut on its own, then joined)."""
     if out.exists():
         return
-    s0 = chunk["ranges"][0][0]
-    s1 = chunk["ranges"][-1][1]
-    eps = 0.25 / st["fps"]
-    sel = "+".join(f"between(t,{a - s0 - eps:.4f},{b - s0 - eps:.4f})" for a, b in chunk["ranges"])
-    n = _frames(chunk["dur"], st["fps"])
-    vf = (
-        f"fps={st['fps']},select='{sel}',setpts=N/({st['fps']}*TB),scale=-2:{st['driving_height']},"
-        f"tpad=stop_mode=clone:stop_duration=1"
-    )
+    fps = st["fps"]
+    inputs: list[str] = []
+    chains: list[str] = []
+    for i, (a, b) in enumerate(chunk["ranges"]):
+        inputs += _seek_args(a, b) + ["-i", w.source["camera"]]
+        chains.append(f"[{i}:v]{_cfr_chain(a, b, fps)},scale=-2:{st['driving_height']},setsar=1[v{i}]")
+    n = len(chunk["ranges"])
+    graph = ";".join(chains) + ";" + "".join(f"[v{i}]" for i in range(n)) + f"concat=n={n}:v=1:a=0[out]"
     part = out.with_suffix(".part.mp4")
     heavy.run(
         media.ff(
-            "-ss",
-            f"{s0:.4f}",
-            "-t",
-            f"{s1 - s0 + 0.5:.4f}",
-            "-i",
-            w.source["camera"],
-            "-an",
-            "-vf",
-            vf,
-            "-frames:v",
-            str(n),
+            *inputs,
+            "-filter_complex",
+            graph,
+            "-map",
+            "[out]",
             "-c:v",
             "libx264",
             "-preset",
@@ -180,7 +192,7 @@ def _normalize(src: Path, out: Path, n: int, st: dict, w: Work, still: bool = Fa
             "-an",
             "-vf",
             f"fps={st['fps']},scale={size}:{size}:force_original_aspect_ratio=increase,crop={size}:{size},"
-            "tpad=stop_mode=clone:stop_duration=2",
+            f"tpad=stop_mode=clone:stop=-1,trim=end_frame={n}",
         ]
     heavy.run(
         media.ff(
@@ -235,6 +247,7 @@ def _run(w: Work) -> None:
         env = {
             **os.environ,
             "PYTORCH_MPS_HIGH_WATERMARK_RATIO": config.MPS_WATERMARK,
+            "PYTORCH_MPS_LOW_WATERMARK_RATIO": config.MPS_LOW_WATERMARK,
             "PYTORCH_ENABLE_MPS_FALLBACK": "1",
             "OMP_NUM_THREADS": "4",
             "PYTHONUNBUFFERED": "1",
@@ -256,7 +269,8 @@ def _run(w: Work) -> None:
         n = _frames(seconds, fps)
         if n <= 0:
             return
-        out = mdir / "pieces" / f"still-{n}-{_chunk_id({'ranges': [[n]]}, st)}.mp4"
+        key = f"{n}-{st['still_fp']}-{st['size']}-{fps}"
+        out = mdir / "pieces" / f"still-{hashlib.sha1(key.encode()).hexdigest()[:12]}.mp4"
         _normalize(Path(st["still"]), out, n, st, w, still=True)
         pieces.append(out)
 

@@ -1,6 +1,6 @@
 """thumbnails: frames from the finished video, optionally with a short line of text.
 
-plan.thumbnails: [{"source_time": 1310.0, "part": "body", "text": "my agents remember me"}]
+plan.thumbnails: [{"source_time": 650.0, "part": "body", "text": "Short line"}]
 Without a list, three frames are taken at 20 %, 50 % and 80 % of the video.
 """
 
@@ -38,7 +38,7 @@ def _run(w: Work) -> None:
             vf += (
                 f",drawbox=y=ih*0.70:w=iw:h=ih*0.30:color=black@0.55:t=fill,"
                 f"drawtext=fontfile='{media.esc_filter_path(media.font())}':textfile='{media.esc_filter_path(tf)}':"
-                "fontcolor=white:fontsize=64:x=48:y=h*0.70+(h*0.30-th)/2"
+                "expansion=none:fontcolor=white:fontsize=64:x=48:y=h*0.70+(h*0.30-th)/2"
             )
         jpg = tdir / f"thumb{i:02d}.jpg"
         heavy.run(

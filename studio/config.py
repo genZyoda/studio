@@ -72,6 +72,12 @@ def studio_root() -> Path:
     return _env_path("STUDIO_ROOT", HOME / "Movies" / "studio")
 
 
+def lock_path() -> Path:
+    """The one machine-wide heavy-step lock, shared by every studio root on this machine."""
+    env = os.environ.get("STUDIO_LOCK")
+    return Path(env).expanduser() if env else Path.home() / "Movies" / "studio" / ".heavy.lock"
+
+
 def mascots_dir() -> Path:
     return _env_path("STUDIO_MASCOTS", studio_root() / "mascots")
 
@@ -88,6 +94,8 @@ RESERVE_GB = float(os.environ.get("STUDIO_RESERVE_GB", "8"))
 # PyTorch on Apple silicon: cap how much unified memory MPS may take (fraction of the
 # recommended maximum working set). LivePortrait needs far less than this.
 MPS_WATERMARK = os.environ.get("STUDIO_MPS_WATERMARK", "0.35")
+# PyTorch refuses a high watermark below its low one (default 1.4), so set both.
+MPS_LOW_WATERMARK = str(min(float(MPS_WATERMARK) * 0.8, 1.0))
 
 # Threads ffmpeg may use for filters and decoding in a render. Bounded so a render can't
 # swamp the machine.

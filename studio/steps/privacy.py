@@ -19,7 +19,7 @@ from pathlib import Path
 from .. import config, heavy, media
 from ..privacy import build_flags
 from ..privacy_rules import Rules, line_severity
-from ..workdir import Work, read_json, write_json
+from ..workdir import Work, fingerprint, read_json, write_json
 from . import Step, register
 
 SAMPLE_FPS = 2
@@ -37,6 +37,30 @@ def _params(w: Work) -> dict:
         "terms": terms.read_text() if terms.exists() else "",
         "rules_version": 3,
     }
+
+
+def _cache_key(w: Work, p: dict) -> str:
+    """What the resume caches (sampled frames, per-frame hits) were made from."""
+    return fingerprint([Path(w.source["screen"])], p)
+
+
+def _reset_if_stale(w: Work, key: str) -> None:
+    """Throw away sampled frames and hits made from another recording or other settings.
+
+    Frames with no hits are deleted as soon as they are read, so a new private term or a rules
+    change can only be applied by sampling and reading the whole recording again.
+    """
+    pdir = w / "privacy"
+    stamp = pdir / "scan-key.txt"
+    if stamp.exists() and stamp.read_text().strip() == key:
+        return
+    for f in ("frames.json", "hits.jsonl"):
+        (pdir / f).unlink(missing_ok=True)
+    for d in ("frames", "thumbs"):
+        for old in (pdir / d).glob("*.jpg"):
+            old.unlink()
+    pdir.mkdir(parents=True, exist_ok=True)
+    stamp.write_text(key + "\n")
 
 
 def _extract_frames(w: Work, p: dict) -> list[dict]:
@@ -95,6 +119,7 @@ def _ocr(path: Path, level: str) -> list[tuple[str, float, list[float]]]:
 
 def _scan(w: Work) -> None:
     p = _params(w)
+    _reset_if_stale(w, _cache_key(w, p))
     frames = _extract_frames(w, p)
     sw, sh = w.source["screen_size"]
     rules = Rules.load(config.private_terms_file())
@@ -102,9 +127,11 @@ def _scan(w: Work) -> None:
     done = {}
     if hits_path.exists():
         for line in hits_path.read_text().splitlines():
-            if line.strip():
+            try:
                 rec = json.loads(line)
-                done[rec["file"]] = rec
+            except ValueError:
+                continue  # a line cut short by a crash: that frame is read again
+            done[rec["file"]] = rec
     fdir = w / "privacy" / "frames"
     with open(hits_path, "a") as out:
         for i, fr in enumerate(frames):
@@ -159,6 +186,7 @@ register(
         params=_params,
         heavy=True,
         need_gb=2.0,
+        clean=lambda w: (w / "privacy" / "scan-key.txt").unlink(missing_ok=True),
     )
 )
 
@@ -180,5 +208,6 @@ register(
         inputs=lambda w: [w / "privacy" / "flags.json"],
         optional_inputs=lambda w: [w / "cut" / "timeline.json"],
         outputs=lambda w: [w / "privacy" / "report.html"],
+        params=lambda w: {"pending": (w.plan.get("privacy") or {}).get("pending", "blur"), "v": 2},
     )
 )

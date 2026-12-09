@@ -12,10 +12,10 @@ Without a plan, `studio make` writes a default one: the whole recording, tighten
   "title": "Working title",
 
   "program": [
-    {"type": "source", "name": "hook", "ranges": [[1297.5, 1306.0], [1346.1, 1378.6]]},
+    {"type": "source", "name": "hook", "ranges": [[600.0, 608.5], [640.0, 655.0]]},
     {"type": "card", "name": "title", "duration": 3, "text": "Big title", "subtitle": "smaller line"},
-    {"type": "source", "name": "body", "ranges": [[28.3, 1492.1]],
-     "exclude": [[69.6, 110.5], [288.0, 318.7]]},
+    {"type": "source", "name": "body", "ranges": [[10.0, 700.0]],
+     "exclude": [[50.0, 80.0], [200.0, 230.0]]},
     {"type": "card", "name": "onboarding", "duration": 5, "text": "Onboarding goes here", "background": "0xF5C400",
      "color": "black"}
   ],
@@ -24,24 +24,24 @@ Without a plan, `studio make` writes a default one: the whole recording, tighten
 
   "mascot": {"name": "my-mascot", "parts": ["hook", "body"], "fps": 15, "size": 512, "chunk_seconds": 20},
 
-  "captions": {"burn": false},
+  "captions": {"burn": false, "replace": {"acme widgets": "Acme Widgets"}},
 
   "privacy": {"pending": "blur", "manual": [{"t0": 300, "t1": 310, "x": 0, "y": 0, "w": 400, "h": 80}]},
 
   "output": {"file": "video.mp4", "video_bitrate": "10M"},
 
   "clips": [
-    {"name": "purpose", "source_in": 1346.1, "source_out": 1378.6, "part": "body", "post": "Suggested post text",
+    {"name": "teaser", "source_in": 640.0, "source_out": 655.0, "part": "body", "post": "Suggested post text",
      "vertical": true}
   ],
 
   "chapters": [
-    {"title": "Why I built this", "source_time": 1297.5, "part": "hook"},
+    {"title": "Intro", "source_time": 600.0, "part": "hook"},
     {"title": "Onboarding", "card": "onboarding"},
-    {"title": "The back office", "source_time": 120.0, "part": "body"}
+    {"title": "Part two", "source_time": 120.0, "part": "body"}
   ],
 
-  "thumbnails": [{"source_time": 1350.0, "part": "body", "text": "Short line"}],
+  "thumbnails": [{"source_time": 650.0, "part": "body", "text": "Short line"}],
 
   "youtube": {"titles": ["..."], "description": "...", "tags": ["..."]},
   "tweets": ["draft one", "draft two"],
@@ -61,6 +61,8 @@ Without a plan, `studio make` writes a default one: the whole recording, tighten
 - **mascot**: `name` is a folder under the mascots folder. `parts` limits where it appears
   (default: every source part). It always sits where the recording's camera bubble sat.
 - **captions.burn**: burn captions into the video. The SRT sidecar is always written.
+- **captions.replace**: fixes for names the transcriber gets wrong, `{"heard": "Right Name"}`;
+  whole words, case-insensitive, applied to the video's captions and the clips'.
 - **privacy.pending**: what to do with flags still waiting for review when rendering:
   `blur` (default, safe) or `keep`. `manual` adds blur boxes by hand (source seconds, screen
   pixels).
