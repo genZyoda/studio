@@ -33,8 +33,10 @@ JOBS = Path("/jobs")
 WEIGHTS = Path("/weights")
 LIVEPORTRAIT = Path("/opt/LivePortrait")
 # A deploy must name the LivePortrait commit it builds, so the image is reproducible.
+# Checked only where the app is deployed from: Modal imports this file again inside every
+# container, where the variable isn't set and the image is already built.
 LIVEPORTRAIT_COMMIT = os.environ.get("STUDIO_LIVEPORTRAIT_COMMIT", "")
-if not LIVEPORTRAIT_COMMIT:
+if modal.is_local() and not LIVEPORTRAIT_COMMIT:
     raise SystemExit("set STUDIO_LIVEPORTRAIT_COMMIT to the LivePortrait commit to deploy")
 
 app = modal.App("studio-remote")
@@ -54,13 +56,23 @@ gpu_image = (
     .run_commands(
         f"git clone https://github.com/KwaiVGI/LivePortrait {LIVEPORTRAIT}",
         f"cd {LIVEPORTRAIT} && git checkout {LIVEPORTRAIT_COMMIT}",
-        f"pip install -r {LIVEPORTRAIT}/requirements.txt 'huggingface_hub[cli]'",
+        f"pip install -r {LIVEPORTRAIT}/requirements.txt 'huggingface_hub>=0.34,<2'",
         # LivePortrait reads its weights from pretrained_weights/ in its own folder.
         f"ln -s {WEIGHTS} {LIVEPORTRAIT}/pretrained_weights",
     )
     .env({"STUDIO_LIVEPORTRAIT_DIR": str(LIVEPORTRAIT), "STUDIO_LIVEPORTRAIT_PYTHON": "python"})
     .add_local_python_source("studio")
 )
+
+
+def _reload() -> None:
+    """Reload the jobs volume, best effort: Modal refuses while this container has a file on it
+    open (another request's download, say). The request then reads what this container last
+    saw; the client polls again, and the delete and the sweep reload on their own."""
+    try:
+        jobs_volume.reload()
+    except Exception:
+        pass
 
 
 def _store(launch=None):
@@ -71,7 +83,7 @@ def _store(launch=None):
         JOBS,
         worker_steps(),
         launch=launch,
-        sync_in=jobs_volume.reload,
+        sync_in=_reload,
         sync_out=jobs_volume.commit,
         cancel=lambda handle: modal.FunctionCall.from_id(handle).cancel(),
     )
@@ -89,7 +101,7 @@ def fetch_weights() -> None:
     import subprocess
 
     subprocess.run(
-        ["huggingface-cli", "download", "KwaiVGI/LivePortrait", "--local-dir", str(WEIGHTS)]
+        ["hf", "download", "KwaiVGI/LivePortrait", "--local-dir", str(WEIGHTS)]
         + ["--exclude", "*.git*", "README.md", "docs"],
         check=True,
     )
@@ -152,6 +164,8 @@ def api():
             raise HTTPException(411, "Content-Length required") from None
         if not 0 <= length <= store.max_input_bytes:
             raise HTTPException(413)
+        # Refuse before reading the body: unknown job, unexpected path or wrong size.
+        await run_in_threadpool(store.check_input, job_id, rel, length)
         with tempfile.TemporaryFile() as staged:
             written = 0
             async for chunk in request.stream():

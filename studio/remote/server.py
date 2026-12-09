@@ -181,15 +181,22 @@ class JobStore:
         self.sync_out()
         return {"id": job_id}
 
-    def receive_input(self, job_id: str, name: str, chunks: Iterable[bytes], length: int) -> None:
-        """Write one input from `chunks`, check it, and record it."""
+    def check_input(self, job_id: str, name: str, length: int) -> dict[str, Any]:
+        """What an upload must match, or why it is refused, before any of it is read."""
         self.sync_in()
         job = self._read(job_id)
+        if self.deleted(job_id):
+            raise ProtocolError(HTTPStatus.NOT_FOUND, "no such job")
         if job["status"] != "created" or name not in job["expected"]:
             raise ProtocolError(HTTPStatus.CONFLICT, "unexpected input")
         want = job["expected"][name]
         if length != want["size"]:
             raise ProtocolError(HTTPStatus.BAD_REQUEST, "size does not match")
+        return want
+
+    def receive_input(self, job_id: str, name: str, chunks: Iterable[bytes], length: int) -> None:
+        """Write one input from `chunks`, check it, and record it."""
+        want = self.check_input(job_id, name, length)
         target = self._dir(job_id) / "work" / name
         target.parent.mkdir(parents=True, exist_ok=True)
         partial = target.with_name(target.name + ".part")
@@ -241,6 +248,14 @@ class JobStore:
             # Its own file, written only here, so a worker saving job.json can't drop it.
             (self.root / HANDLES / job_id).write_text(handle)
             self.sync_out()
+            if self._deleted_now(job_id):
+                # Deleted while launching: the delete didn't see this handle, so cancel here.
+                (self.root / HANDLES / job_id).unlink(missing_ok=True)
+                try:
+                    self.cancel(handle)
+                except Exception:
+                    pass
+                self.sync_out()
 
     def execute(self, job_id: str) -> None:
         """Run a queued job to completion. Called by the launcher, in whatever process has the GPU."""

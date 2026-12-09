@@ -347,3 +347,20 @@ def test_an_upload_after_a_delete_leaves_nothing(tmp_path):
     with pytest.raises(ProtocolError):
         store.receive_input(job, "in/face.mp4", chunks(), len(data))
     assert not (tmp_path / "s" / job).exists()
+
+
+def test_a_delete_during_launch_still_cancels_the_call(tmp_path):
+    cancelled: list[str] = []
+    holder: dict[str, str] = {}
+
+    def launch(job_id: str) -> str:
+        store.delete(job_id)  # lands before the handle is saved
+        return "h-3"
+
+    store = JobStore(
+        tmp_path / "s", {"liveportrait": fake_liveportrait}, launch=launch, cancel=cancelled.append
+    )
+    job = holder["job"] = _ready_job(store)
+    store.start(job)
+    assert cancelled == ["h-3"]
+    assert not (tmp_path / "s" / ".handles" / job).exists()
