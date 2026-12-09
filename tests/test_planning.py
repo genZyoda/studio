@@ -227,6 +227,10 @@ def test_compare_counts_what_each_plan_keeps():
     assert c["clips"] == [{"a": "queue", "b": None, "overlap": 0.0}]
     text = planning.compare_text(c, "auto", "hand")
     assert "Kept only by auto" in text and "queue ~ (no match)" in text
+    back = planning.compare(b, a, DUR, WORDS)
+    assert back["clips_b_unmatched"] == ["queue"]
+    assert "(no match) ~ queue" in planning.compare_text(back, "hand", "auto")
+    assert "+ 1 shorter stretches" in planning.compare_text(c, "a", "b", min_s=6.0)
 
 
 # ----------------------------------------------------------------------------- CLI

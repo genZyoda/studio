@@ -72,7 +72,8 @@ Without a plan, `studio make` writes a default one: the whole recording, tighten
   ("um", "uh"), but never cuts inside a word: every transcribed word is kept with a little
   padding, and pauses shorter than `max_gap` stay in.
 - **mascot**: `"none"` means no mascot: the speaker's own camera shows in the bubble instead
-  (as it does whenever no mascot is named), cut on exactly the same frames as the screen.
+  (as it does whenever no mascot is named), cut on exactly the same frames as the screen. With
+  `parts`, the mascot shows on those parts and the camera on the others.
   `"camera": false` at the top level hides the bubble altogether. Otherwise `name` is a folder
   under the mascots folder. `parts` limits where it appears
   (default: every source part). It always sits where the recording's camera bubble sat (the

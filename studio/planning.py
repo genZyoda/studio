@@ -279,8 +279,9 @@ def request_markdown(
         "transcript), `why` it would travel, and a suggested `post`.",
         "- **YouTube**: 3 title options, a description and tags. **Thumbnails**: 2 or 3 frames (`source_time`) "
         "with a short `text` overlay and `why`.",
-        f'- **Mascot**: where it appears (`mascot.parts`) or `"none"` to show the speaker\'s own camera'
-        f"{' (this recording has one)' if has_camera else ' (this recording has no camera, so none means no bubble)'}. "
+        f'- **Mascot**: which parts it appears on (`mascot.parts`, default all), or `"none"` for the speaker\'s '
+        f"own camera throughout. "
+        f"{'The camera fills the bubble wherever the mascot is not shown' if has_camera else 'This recording has no camera, so where the mascot is not shown the bubble is empty'}. "
         f"Mascots available: {mascot_line}.",
         "",
         'Keep `tighten` on (it removes short silences and "um"s by itself); your cuts are the editorial ones.',
@@ -652,28 +653,42 @@ def compare(a: dict, b: dict, duration: float, words: Sequence[Word] = ()) -> di
         "words_both": said(both),
         "agreement": round(length(both) / max(1e-9, length(normalize([*ka, *kb]))), 3),
         "clips": pairs,
+        "clips_b_unmatched": [
+            cb.get("name") for cb in clips(b) if cb.get("name") not in {pr["b"] for pr in pairs if pr["b"]}
+        ],
         "clips_a": len(clips(a)),
         "clips_b": len(clips(b)),
     }
 
 
-def compare_text(c: dict, a_name: str, b_name: str, lines_by_time=None) -> str:
+def compare_text(c: dict, a_name: str, b_name: str, lines_by_time=None, min_s: float = 3.0) -> str:
+    """The comparison as text. Stretches shorter than min_s (mostly pauses one plan trimmed by
+    hand and the other leaves to tightening) are counted, not listed."""
+
+    def stretches(spans: list) -> list[str]:
+        long = [(x, y) for x, y in spans if y - x >= min_s]
+        short = [(x, y) for x, y in spans if y - x < min_s]
+        rows = [
+            f"  {clock(x)}–{clock(y)} ({y - x:.0f} s)" + (f"  {lines_by_time(x, y)}" if lines_by_time else "")
+            for x, y in long
+        ]
+        if short:
+            rows.append(f"  + {len(short)} shorter stretches, {length(short):.0f} s in all")
+        return rows or ["  nothing"]
+
     out = [
         f"Kept (before tightening): {a_name} {c['kept_a']:.0f} s, {b_name} {c['kept_b']:.0f} s, both {c['kept_both']:.0f} s"
         f" (agreement {c['agreement']:.0%})",
         f"Words kept: {a_name} {c['words_a']}, {b_name} {c['words_b']}, both {c['words_both']}",
         "",
         f"Kept only by {a_name} ({length(c['only_a']):.0f} s):",
+        *stretches(c["only_a"]),
+        "",
+        f"Kept only by {b_name} ({length(c['only_b']):.0f} s):",
+        *stretches(c["only_b"]),
+        "",
+        f"Clips: {a_name} {c['clips_a']}, {b_name} {c['clips_b']}",
     ]
-    out += [
-        f"  {clock(x)}–{clock(y)} ({y - x:.0f} s)" + (f"  {lines_by_time(x, y)}" if lines_by_time else "")
-        for x, y in c["only_a"]
-    ] or ["  nothing"]
-    out += ["", f"Kept only by {b_name} ({length(c['only_b']):.0f} s):"]
-    out += [
-        f"  {clock(x)}–{clock(y)} ({y - x:.0f} s)" + (f"  {lines_by_time(x, y)}" if lines_by_time else "")
-        for x, y in c["only_b"]
-    ] or ["  nothing"]
-    out += ["", f"Clips: {a_name} {c['clips_a']}, {b_name} {c['clips_b']}"]
     out += [f"  {p['a']} ~ {p['b'] or '(no match)'} (overlap {p['overlap']:.0%})" for p in c["clips"]]
+    out += [f"  (no match) ~ {name}" for name in c.get("clips_b_unmatched") or []]
     return "\n".join(out)

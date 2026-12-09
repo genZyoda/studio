@@ -113,6 +113,10 @@ def test_make_end_to_end(recording, studio_root):
                 assert FAKE_KEY not in text and FAKE_EMAIL not in text, p
         assert read_json(w / "render" / "render.json")["blur_regions"] >= 2
 
+    # The bubble: no mascot named, so the camera shows, cut like the screen.
+    rj = read_json(w / "render" / "render.json")
+    assert rj["camera"] is True and rj["mascot"] is False
+
     # Everything is done now: a second pass runs nothing.
     for name in steps.ORDER:
         assert steps.state(w, name)[0] in ("done", "skipped"), name
@@ -170,3 +174,49 @@ def test_no_tmp_paths_in_defaults(monkeypatch):
     assert "/tmp" not in str(config.studio_root())
     assert "/tmp" not in str(config.lock_path())
     assert shutil.which("python3")
+
+
+def test_mascot_on_some_parts_and_the_camera_on_the_rest(recording, studio_root):
+    """One render with both overlays: a stand-in mascot track over "hook", the camera elsewhere."""
+    if not _has_videotoolbox():
+        pytest.skip("needs ffmpeg with VideoToolbox (macOS)")
+    from studio import media
+    from studio.steps import render
+
+    w = Work(studio_root / "both")
+    init_work(w, describe_files(recording["screen"], recording["camera"], recording["mic"], name="both"))
+    plan = {
+        **_plan(w.source["duration"]),
+        "mascot": {"name": "stand-in", "parts": ["hook"]},
+        "privacy": {"skip": True},
+        "captions": {"burn": False},
+    }
+    write_json(w / "plan" / "edit.json", plan)
+    fake_words(w / "transcript" / "words.json")
+    steps.run_step(w, "prep-audio")
+    st, fp = steps.state(w, "transcribe")
+    w.mark_done("transcribe", fp, [w / "transcript" / "words.json"], {})
+    # No auto-editor needed: keep every second of each range.
+    write_json(w / "cut" / "speech.json", {"speech": [[0, w.source["duration"]]]})
+    w.mark_done("silence", steps.state(w, "silence")[1], [w / "cut" / "speech.json"], {})
+    for name in ["timeline", "audio"]:
+        steps.run_step(w, name)
+    tl = read_json(w / "cut" / "timeline.json")
+    track = w / "mascot" / "track.mp4"
+    track.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        [config.tools().ffmpeg, "-v", "error", "-y", "-f", "lavfi", "-i",
+         f"color=c=red:s=256x256:r=30:d={tl['duration']:.3f}", "-pix_fmt", "yuv420p", str(track)],
+        check=True,
+    )  # fmt: skip
+    mdir = config.mascots_dir() / "stand-in"
+    mdir.mkdir(parents=True)
+    subprocess.run([config.tools().ffmpeg, "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=blue:s=64x64",
+                    "-frames:v", "1", str(mdir / "open.png")], check=True)  # fmt: skip
+    write_json(mdir / "mascot.json", {"image": "open.png"})
+    w.mark_done("mascot", steps.state(w, "mascot")[1], [track], {})
+    assert render.bubble(w) == "mascot" and render.camera_beside_mascot(w)
+    steps.run_step(w, "render")
+    rj = read_json(w / "render" / "render.json")
+    assert rj["mascot"] is True and rj["camera"] is True
+    assert abs(media.duration(w / "out" / "video.mp4") - tl["duration"]) < 0.1

@@ -23,21 +23,34 @@ from .mascot import mascot_conf, mascot_enabled
 W, H, FPS = 1920, 1080, 30
 
 
-def bubble(w: Work) -> str | None:
-    """What sits in the camera bubble: the mascot, else the speaker's own camera (`mascot: "none"`
-    or no mascot named), unless the recording has no camera, Cap hid it, or `plan.camera` is false."""
-    if mascot_enabled(w):
-        return "mascot"
+def _camera_available(w: Work) -> bool:
     cam = w.source.get("camera")
-    if (
+    return bool(
         cam
         and Path(cam).exists()
         and w.source.get("camera_size")
         and not (w.source.get("camera_layout") or {}).get("hidden")
         and w.plan.get("camera", True) is not False
-    ):
-        return "camera"
-    return None
+    )
+
+
+def bubble(w: Work) -> str | None:
+    """What sits in the camera bubble: the mascot, else the speaker's own camera (`mascot: "none"`
+    or no mascot named), unless the recording has no camera, Cap hid it, or `plan.camera` is false."""
+    if mascot_enabled(w):
+        return "mascot"
+    return "camera" if _camera_available(w) else None
+
+
+def camera_beside_mascot(w: Work) -> bool:
+    """The mascot shows on some parts only (`mascot.parts`): the camera fills the bubble on the rest."""
+    parts = mascot_conf(w.plan).get("parts")
+    if not parts or not mascot_enabled(w) or not _camera_available(w):
+        return False
+    return any(
+        p.get("type", "source") == "source" and p.get("name") not in parts
+        for p in w.plan.get("program") or []
+    )
 
 
 def _settings(w: Work) -> dict:
@@ -53,7 +66,7 @@ def _settings(w: Work) -> dict:
         "mascot": shown == "mascot",
         "file": out.get("file", "video.mp4"),
     }
-    if shown == "camera":  # only when on, so folders rendered before the camera bubble stay done
+    if shown == "camera" or camera_beside_mascot(w):  # only when on, so older renders stay done
         st["camera"] = True
     return st
 
@@ -196,12 +209,15 @@ def build_graph(w: Work, tl: dict, st: dict, boxes: list[dict], card_dir: Path) 
     return inputs, ";".join(chains), idx
 
 
-def _mascot_on(tl: dict, w: Work) -> list[tuple[float, float]]:
-    """Program spans of the source parts the bubble shows over (plan.mascot.parts, default all)."""
-    parts = mascot_conf(w.plan).get("parts")
+def _part_spans(tl: dict, parts: list[str] | None, others: bool = False) -> list[tuple[float, float]]:
+    """Program spans of the source parts named in `parts` (every source part when None), or of
+    every other source part when `others`."""
     spans = []
     for item in tl["items"]:
-        if item["type"] != "source" or (parts and item["name"] not in parts):
+        if item["type"] != "source":
+            continue
+        named = not parts or item["name"] in parts
+        if named == others:
             continue
         for s in item["segments"]:
             spans.append((s["prog_start"], s["prog_start"] + s["src_end"] - s["src_start"]))
@@ -252,37 +268,40 @@ def _run(w: Work) -> None:
     audio_idx = n_video
     inputs += ["-i", str(w / "audio" / "program.wav")]
     vlast = "base"
+    nxt = n_video + 1  # the next input's index
+    x, y, side, radius = bubble_geometry(w.source.get("camera_layout", {}), width, height)
+    # The mask is one image looped: give it the video's length, or ffmpeg keeps looping it after
+    # everything else has ended and never finishes.
+    mask_args = ["-loop", "1", "-framerate", str(FPS), "-t", f"{tl['duration'] + 1:.4f}", "-i"]
+    parts = mascot_conf(w.plan).get("parts")
     if st["mascot"]:
-        x, y, side, radius = bubble_geometry(w.source.get("camera_layout", {}), width, height)
         mask = _mask(w, side, radius)
-        m_idx, k_idx = n_video + 1, n_video + 2
-        # The mask is one image looped: give it the video's length, or ffmpeg keeps looping it
-        # after everything else has ended and never finishes.
-        mask_len = f"{tl['duration'] + 1:.4f}"
+        m_idx, k_idx = nxt, nxt + 1
+        nxt += 2
         inputs += ["-i", str(w / "mascot" / "track.mp4")]
-        inputs += ["-loop", "1", "-framerate", str(FPS), "-t", mask_len, "-i", str(mask)]
-        on = _mascot_on(tl, w)
+        inputs += [*mask_args, str(mask)]
+        on = _part_spans(tl, parts)
         graph += (
             f";[{m_idx}:v]fps={FPS},scale={side}:{side},format=yuva420p[mv]"
             f";[{k_idx}:v]format=gray,scale={side}:{side}[mk]"
             f";[mv][mk]alphamerge=shortest=1[mascot]"
-            f";[base][mascot]overlay=x={x}:y={y}:shortest=0:eof_action=pass:enable='{media.between(on)}'[vm]"
+            f";[{vlast}][mascot]overlay=x={x}:y={y}:shortest=0:eof_action=pass:enable='{media.between(on)}'[vm]"
         )
         vlast = "vm"
-    elif st.get("camera"):
-        x, y, side, radius = bubble_geometry(w.source.get("camera_layout", {}), width, height)
+    if st.get("camera"):
         mask = _mask(w, side, radius)
-        k_idx = n_video + 1
-        mask_len = f"{tl['duration'] + 1:.4f}"
-        inputs += ["-loop", "1", "-framerate", str(FPS), "-t", mask_len, "-i", str(mask)]
-        on = _mascot_on(tl, w)
+        k_idx = nxt
+        nxt += 1
+        inputs += [*mask_args, str(mask)]
+        # Beside a mascot, the camera takes the parts the mascot doesn't; alone, every part.
+        on = _part_spans(tl, parts, others=True) if st["mascot"] else _part_spans(tl, None)
         graph += (
             f";[cam]format=yuva420p[cv]"
             f";[{k_idx}:v]format=gray,scale={side}:{side}[ck]"
             f";[cv][ck]alphamerge=shortest=1[camb]"
-            f";[base][camb]overlay=x={x}:y={y}:shortest=0:eof_action=pass:enable='{media.between(on)}'[vm]"
+            f";[{vlast}][camb]overlay=x={x}:y={y}:shortest=0:eof_action=pass:enable='{media.between(on)}'[vk]"
         )
-        vlast = "vm"
+        vlast = "vk"
     if st["burn_captions"]:
         graph += f";[{vlast}]subtitles=filename='{media.esc_filter_path(w / 'captions' / 'program.ass')}'[vc]"
         vlast = "vc"
