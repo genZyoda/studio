@@ -75,10 +75,15 @@ def font() -> str:
 PRE_ROLL = 2.0  # seconds decoded before a cut so a screen recording's last frame before it is known
 
 
-def seek_args(a: float, b: float) -> list[str]:
+def seek_args(a: float, b: float | None = None) -> list[str]:
     """Input options to read source seconds [a, b) with some pre-roll (pair with cfr_chain)."""
     start = max(0.0, a - PRE_ROLL)
-    return ["-ss", f"{start:.4f}", "-t", f"{b - start + 1:.4f}"]
+    # -noaccurate_seek: decode from the keyframe before `start`, so the frame still on screen at
+    # `start` is known. An accurate seek drops it, and fps would then fill the gap with a LATER
+    # frame: content shown before it appeared (and before its blur starts).
+    # No input -t: with -noaccurate_seek it counts from the keyframe, not from `start`, and can
+    # cut the part short. cfr_chain's trim=end_frame ends the stream instead.
+    return ["-noaccurate_seek", "-ss", f"{start:.4f}"]
 
 
 def cfr_chain(a: float, b: float, fps: int) -> str:

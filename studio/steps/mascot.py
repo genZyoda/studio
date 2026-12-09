@@ -142,7 +142,7 @@ def _driving_clip(w: Work, chunk: dict, out: Path, st: dict) -> None:
     inputs: list[str] = []
     chains: list[str] = []
     for i, (a, b) in enumerate(chunk["ranges"]):
-        inputs += _seek_args(a, b) + ["-i", w.source["camera"]]
+        inputs += ["-threads", "1", *_seek_args(a, b), "-i", w.source["camera"]]
         chains.append(f"[{i}:v]{_cfr_chain(a, b, fps)},scale=-2:{st['driving_height']},setsar=1[v{i}]")
     n = len(chunk["ranges"])
     graph = ";".join(chains) + ";" + "".join(f"[v{i}]" for i in range(n)) + f"concat=n={n}:v=1:a=0[out]"

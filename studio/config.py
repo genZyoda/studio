@@ -91,9 +91,17 @@ def private_terms_file() -> Path:
 # without eating into this.
 RESERVE_GB = float(os.environ.get("STUDIO_RESERVE_GB", "8"))
 
+
 # PyTorch on Apple silicon: cap how much unified memory MPS may take (fraction of the
 # recommended maximum working set). LivePortrait needs far less than this.
-MPS_WATERMARK = os.environ.get("STUDIO_MPS_WATERMARK", "0.35")
+def _ratio(env: str, default: str) -> str:
+    try:
+        return str(min(max(float(os.environ.get(env, default)), 0.05), 1.0))
+    except ValueError:
+        return default
+
+
+MPS_WATERMARK = _ratio("STUDIO_MPS_WATERMARK", "0.35")
 # PyTorch refuses a high watermark below its low one (default 1.4), so set both.
 MPS_LOW_WATERMARK = str(min(float(MPS_WATERMARK) * 0.8, 1.0))
 

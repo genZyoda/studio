@@ -51,13 +51,13 @@ def corrected(cs: list[Cue], replace: dict[str, str] | None) -> list[Cue]:
         return cs
     import re
 
-    pats = [
-        (re.compile(rf"(?<![\w-]){re.escape(k)}(?![\w-])", re.I), v)
-        for k, v in sorted(replace.items(), key=lambda kv: -len(kv[0]))
-    ]
+    # One pass with every key as an alternative (longest first), so a fix is never rewritten by
+    # a later one.
+    lower = {k.lower(): v for k, v in replace.items()}
+    keys = sorted(lower, key=len, reverse=True)
+    pat = re.compile(r"(?<![\w-])(" + "|".join(re.escape(k) for k in keys) + r")(?![\w-])", re.I)
     for c in cs:
-        for pat, v in pats:
-            c.text = pat.sub(lambda _m, v=v: v, c.text)
+        c.text = pat.sub(lambda m: lower[m.group(1).lower()], c.text)
     return cs
 
 

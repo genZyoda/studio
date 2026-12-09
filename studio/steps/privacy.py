@@ -144,6 +144,13 @@ def _scan(w: Work) -> None:
                 continue  # a line cut short by a crash: that frame is read again
             done[rec["file"]] = rec
     fdir = w / "privacy" / "frames"
+    if hits_path.exists() and hits_path.stat().st_size:
+        with open(hits_path, "rb") as fh:
+            fh.seek(-1, 2)
+            torn = fh.read(1) != b"\n"
+        if torn:
+            with open(hits_path, "a") as fh:
+                fh.write("\n")
     with open(hits_path, "a") as out:
         for i, fr in enumerate(frames):
             if fr["file"] in done:

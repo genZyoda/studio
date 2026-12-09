@@ -45,7 +45,8 @@ def serve(w: Work, port: int = 0, open_browser: bool = True) -> None:
                 jar.load(self.headers.get("cookie", ""))
             except CookieError:
                 return ""
-            return jar["studio_review"].value if "studio_review" in jar else ""
+            name = f"studio_review_{self.server.server_address[1]}"  # cookies ignore ports
+            return jar[name].value if name in jar else ""
 
         def _ok_token(self) -> bool:
             return any(
@@ -127,7 +128,10 @@ def serve(w: Work, port: int = 0, open_browser: bool = True) -> None:
             else:
                 self.send_response(HTTPStatus.OK)
             if set_cookie:
-                self.send_header("set-cookie", f"studio_review={token}; Path=/; HttpOnly; SameSite=Strict")
+                port = self.server.server_address[1]
+                self.send_header(
+                    "set-cookie", f"studio_review_{port}={token}; Path=/; HttpOnly; SameSite=Strict"
+                )
             self.send_header("cache-control", "no-store")
             length = end - start + 1
             self.send_header("content-type", ctype)

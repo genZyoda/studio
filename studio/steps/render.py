@@ -98,16 +98,7 @@ def build_graph(w: Work, tl: dict, st: dict, boxes: list[dict], card_dir: Path) 
         s0 = min(s["src_start"] for s in segs)
         s1 = max(s["src_end"] for s in segs)
         start = max(0.0, s0 - media.PRE_ROLL)  # decode a little early: screen recordings are VFR
-        inputs += [
-            "-hwaccel",
-            "videotoolbox",
-            "-ss",
-            f"{start:.4f}",
-            "-t",
-            f"{s1 - start + 1:.4f}",
-            "-i",
-            src["screen"],
-        ]
+        inputs += ["-hwaccel", "videotoolbox", *media.seek_args(s0, s1), "-i", src["screen"]]
         n_frames = sum(round((s["src_end"] - s["src_start"]) * FPS) for s in segs)
         sel = "+".join(f"between(t,{s['src_start'] - eps:.4f},{s['src_end'] - eps:.4f})" for s in segs)
         # Source time on a fixed 30 fps grid (repeating the last frame across a VFR gap), so the

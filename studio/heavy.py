@@ -41,6 +41,7 @@ HEAVY_PATTERNS = (
     "ffmpeg",
     "tesseract",
 )
+SCRIPT_PATTERNS = {"inference.py", "lp_worker", "whisper_worker", "mlx_whisper"}
 
 
 def total_memory() -> int:
@@ -112,14 +113,24 @@ def _own_family() -> set[int]:
 
 
 def other_heavy_processes() -> list[str]:
-    """Heavy video processes that aren't ours, including tools a killed step left running."""
+    """Heavy video processes that aren't ours, including tools a killed step left running.
+
+    Tools are matched by executable name, Python workers by script name in a python command,
+    so a shell or editor whose arguments merely mention "ffmpeg" doesn't count.
+    """
     mine = _own_family()
     found = []
     for pat in HEAVY_PATTERNS:
         out = subprocess.run(["pgrep", "-fl", pat], capture_output=True, text=True).stdout
         for line in out.splitlines():
             pid, _, cmd = line.partition(" ")
-            if not pid.isdigit() or int(pid) in mine or "pgrep" in cmd:
+            if not pid.isdigit() or int(pid) in mine:
+                continue
+            exe = Path(cmd.split(" ", 1)[0]).name
+            if pat in SCRIPT_PATTERNS:
+                if not exe.startswith("python") and exe != pat:
+                    continue
+            elif not exe.startswith(pat):
                 continue
             found.append(line.strip()[:160])
     return found
@@ -237,7 +248,7 @@ def run(
             try:
                 proc.wait()
             except BaseException:
-                _kill_group(proc)
+                kill_group(proc)
                 raise
         finally:
             if stdout:
@@ -259,26 +270,29 @@ def time_prefix() -> list[str]:
     return []
 
 
-def _kill_group(proc: subprocess.Popen) -> None:
-    for sig, grace in ((signal.SIGTERM, 10), (signal.SIGKILL, 5)):
+def kill_group(proc: subprocess.Popen, grace: float = 10) -> None:
+    """SIGTERM the process group, then SIGKILL whatever is left after `grace` seconds."""
+    for sig, wait_s in ((signal.SIGTERM, grace), (signal.SIGKILL, 5)):
         try:
             os.killpg(proc.pid, sig)
         except (ProcessLookupError, PermissionError):
             return
         try:
-            proc.wait(timeout=grace)
+            proc.wait(timeout=wait_s)
             return
         except subprocess.TimeoutExpired:
             continue
 
 
 def exit_on_sigterm() -> None:
-    """Turn SIGTERM into SystemExit, so `finally` blocks run and a tool's group is stopped."""
+    """Turn SIGTERM (and SIGHUP, SIGQUIT) into SystemExit, so `finally` blocks run and a tool's
+    group is stopped: tools run in their own session, so a closed terminal doesn't reach them."""
 
     def handler(signum, frame):
         raise SystemExit(128 + signum)
 
-    signal.signal(signal.SIGTERM, handler)
+    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT):
+        signal.signal(sig, handler)
 
 
 def _tail(path: Path, n: int) -> str:

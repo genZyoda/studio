@@ -4,6 +4,11 @@ from __future__ import annotations
 
 import array
 import http.client
+import os
+import shutil
+import signal
+import subprocess
+import sys
 import threading
 import time
 import wave
@@ -164,7 +169,7 @@ def test_review_server_needs_the_token_everywhere_and_its_own_host(review_server
     status, _, body = _get(port, "/media/screen", headers={"Cookie": jar, "Range": "bytes=-10"})
     assert status == 206 and len(body) == 10
     assert _get(port, "/media/screen", headers={"Cookie": jar, "Range": "bytes=5000-"})[0] == 416
-    assert _get(port, "/media/screen", headers={"Cookie": "studio_review=wrong"})[0] == 403
+    assert _get(port, "/media/screen", headers={"Cookie": "studio_review_1=wrong"})[0] == 403
 
 
 def test_tool_paths_under_the_studio_folder_still_count_as_heavy(monkeypatch):
@@ -183,3 +188,75 @@ def test_tool_paths_under_the_studio_folder_still_count_as_heavy(monkeypatch):
     monkeypatch.setattr(heavy.subprocess, "run", fake_run)
     assert heavy.other_heavy_processes() and "ffmpeg" in heavy.other_heavy_processes()[0]
     assert Path(heavy.__file__).exists()
+
+
+FF = shutil.which("ffmpeg") or "/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg"
+needs_ffmpeg = pytest.mark.skipif(not Path(FF).exists() and not shutil.which("ffmpeg"), reason="no ffmpeg")
+
+
+def _colors(path: Path) -> list[str]:
+    """'r' or 'g' per frame, from the mean colour of a 1x1 scale."""
+    raw = subprocess.run(
+        [FF, "-v", "error", "-i", str(path), "-vf", "scale=1:1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+        capture_output=True,
+        check=True,
+    ).stdout
+    return ["r" if raw[i] > raw[i + 1] else "g" for i in range(0, len(raw), 3)]
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("gop", [1, 600])
+def test_a_cut_never_shows_screen_content_before_it_appeared(tmp_path, gop):
+    """A still screen (red) from 0 s, new content (green) from 10 s; a part over [6, 11)
+    must be 4 s of red then 1 s of green, never green early (its blur would start late)."""
+    from studio import media
+
+    vfr = tmp_path / "vfr.mp4"
+    subprocess.run(
+        [FF, "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=red:s=64x36:r=30:d=10",
+         "-f", "lavfi", "-i", "color=c=green:s=64x36:r=30:d=2",
+         "-filter_complex", "[0:v]select='eq(n,0)'[a];[1:v]null[b];"
+         "[a][b]concat=n=2:v=1:a=0,setpts='if(eq(N,0),0,if(eq(N,1),10/TB,(10+(N-1)/30)/TB))'",
+         "-fps_mode", "vfr", "-g", str(gop), "-c:v", "libx264", "-pix_fmt", "yuv420p", str(vfr)],
+        check=True,
+    )  # fmt: skip
+    out = tmp_path / "o.mp4"
+    subprocess.run(
+        [FF, "-v", "error", "-y", *media.seek_args(6, 11), "-i", str(vfr), "-vf", media.cfr_chain(6, 11, 30),
+         str(out)],
+        check=True,
+    )  # fmt: skip
+    c = _colors(out)
+    assert len(c) == 150
+    assert c[:118] == ["r"] * 118 and c[-28:] == ["g"] * 28
+
+
+def test_stopping_make_stops_the_running_step(studio_root, tmp_path, monkeypatch):
+    """SIGTERM to `studio make` must stop the step process, not only /usr/bin/time."""
+    marker = tmp_path / "step.pid"
+    code = f"""
+import os, sys, time
+from pathlib import Path
+from studio import heavy, steps
+from studio.workdir import Work
+heavy.exit_on_sigterm()
+w = Work(Path({str(tmp_path / "w")!r}))
+real = steps.subprocess.Popen
+def popen(cmd, **kw):
+    cmd = [sys.executable, "-c", "import os,time; open({str(marker)!r},'w').write(str(os.getpid())); time.sleep(60)"]
+    return real(cmd, **kw)
+steps.subprocess.Popen = popen
+steps.state = lambda work, name: ("todo", "")
+steps.run_isolated(w, "kit")
+"""
+    proc = subprocess.Popen([sys.executable, "-c", code])
+    for _ in range(100):
+        if marker.exists() and marker.read_text():
+            break
+        time.sleep(0.1)
+    child = int(marker.read_text())
+    proc.send_signal(signal.SIGTERM)
+    proc.wait(timeout=60)
+    time.sleep(0.5)
+    with pytest.raises(ProcessLookupError):
+        os.kill(child, 0)

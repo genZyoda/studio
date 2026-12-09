@@ -168,7 +168,9 @@ def run_isolated(work: Work, name: str, force: bool = False) -> dict | None:
     cmd = [sys.executable, "-m", "studio", "step", name, str(work.path)] + (["--force"] if force else [])
     timed = [*heavy.time_prefix(), *cmd]
     t0 = time.monotonic()
-    proc = subprocess.Popen(timed, stderr=subprocess.PIPE, text=True, bufsize=1)
+    # Its own process group: stopping `studio make` stops the step too (SIGTERM to /usr/bin/time
+    # alone would orphan it), and the step then stops its tool's group.
+    proc = subprocess.Popen(timed, stderr=subprocess.PIPE, text=True, bufsize=1, start_new_session=True)
     kept: list[str] = []
     try:
         assert proc.stderr is not None
@@ -180,8 +182,7 @@ def run_isolated(work: Work, name: str, force: bool = False) -> dict | None:
                 sys.stderr.flush()
         proc.wait()
     except BaseException:
-        proc.terminate()  # the step process kills its own tool's process group on SIGTERM
-        proc.wait()
+        heavy.kill_group(proc, grace=30)
         raise
     wall = time.monotonic() - t0
     err = "".join(kept)
