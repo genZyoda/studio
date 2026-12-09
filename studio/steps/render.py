@@ -110,7 +110,7 @@ def build_graph(w: Work, tl: dict, st: dict, boxes: list[dict], card_dir: Path) 
             src["screen"],
         ]
         n_frames = sum(round((s["src_end"] - s["src_start"]) * FPS) for s in segs)
-        sel = "+".join(f"between(t,{s['src_start'] - eps:.4f},{s['src_end'] - eps:.4f})" for s in segs)
+        sel = media.any_of([f"between(t,{s['src_start'] - eps:.4f},{s['src_end'] - eps:.4f})" for s in segs])
         # Source time on a fixed 30 fps grid (repeating the last frame across a VFR gap), so the
         # blurs line up with source seconds and every part has exactly its kept length.
         parts = [
