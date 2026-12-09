@@ -1,0 +1,156 @@
+"""The remote worker on Modal: the same protocol and JobStore, with the GPU only while a job runs.
+
+NOT DEPLOYED. Deploying needs a Modal account, which is the owner's decision (see
+docs/cloud.md). Nothing in studio imports this file; `modal` is not a dependency.
+
+What it sets up, when deployed with `modal deploy studio/remote/modal_app.py`:
+
+- `api`: a small CPU web endpoint that speaks the remote-runner protocol. It stays cheap and
+  scales to zero between videos.
+- `run_job`: the GPU function (an L4 by default) that runs one job's step and exits. It is
+  billed per second, only while it runs.
+- Two volumes: `studio-jobs` holds the jobs while they run (each deleted at the end of its
+  step); `studio-weights` holds the model weights, so a cold start doesn't download them.
+- One secret, `studio-remote`, with `STUDIO_REMOTE_TOKEN`: the bearer token the Mac uses.
+
+Then, on the Mac, store the endpoint URL and the token in the Keychain (items
+`studio-remote-url` and `studio-remote-token`) and run `studio make --runner remote`.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import modal
+
+GPU = os.environ.get("STUDIO_MODAL_GPU", "L4")
+JOBS = Path("/jobs")
+WEIGHTS = Path("/weights")
+LIVEPORTRAIT = Path("/opt/LivePortrait")
+# Pinned so a deploy is reproducible; bump deliberately.
+LIVEPORTRAIT_COMMIT = os.environ.get("STUDIO_LIVEPORTRAIT_COMMIT", "main")
+
+app = modal.App("studio-remote")
+jobs_volume = modal.Volume.from_name("studio-jobs", create_if_missing=True)
+weights_volume = modal.Volume.from_name("studio-weights", create_if_missing=True)
+token_secret = modal.Secret.from_name("studio-remote")
+
+web_image = (
+    modal.Image.debian_slim(python_version="3.11")
+    .pip_install("fastapi>=0.110")
+    .add_local_python_source("studio")
+)
+
+gpu_image = (
+    modal.Image.debian_slim(python_version="3.11")
+    .apt_install("git", "ffmpeg", "libgl1", "libglib2.0-0")
+    .run_commands(
+        f"git clone https://github.com/KwaiVGI/LivePortrait {LIVEPORTRAIT}",
+        f"cd {LIVEPORTRAIT} && git checkout {LIVEPORTRAIT_COMMIT}",
+        f"pip install -r {LIVEPORTRAIT}/requirements.txt",
+    )
+    .env(
+        {
+            "STUDIO_LIVEPORTRAIT_DIR": str(LIVEPORTRAIT),
+            "STUDIO_LIVEPORTRAIT_PYTHON": "python",
+            "STUDIO_WEIGHTS_DIR": str(WEIGHTS),
+            "STUDIO_ON_WORKER": "1",
+        }
+    )
+    .add_local_python_source("studio")
+)
+
+
+def _store(launch=None):
+    from studio.remote.server import JobStore
+    from studio.remote.worker_steps import worker_steps
+
+    return JobStore(
+        JOBS,
+        worker_steps(),
+        launch=launch,
+        sync_in=jobs_volume.reload,
+        sync_out=jobs_volume.commit,
+    )
+
+
+@app.function(
+    gpu=GPU, image=gpu_image, volumes={JOBS: jobs_volume, WEIGHTS: weights_volume}, timeout=6 * 3600
+)
+def run_job(job_id: str) -> None:
+    _store().execute(job_id)
+
+
+@app.function(image=web_image, volumes={JOBS: jobs_volume}, secrets=[token_secret], timeout=3600)
+@modal.concurrent(max_inputs=20)
+@modal.asgi_app()
+def api():
+    import hmac
+    import json
+    import tempfile
+
+    from fastapi import FastAPI, HTTPException, Request
+    from fastapi.concurrency import run_in_threadpool
+    from fastapi.responses import FileResponse, JSONResponse
+
+    from studio.remote.protocol import API_PREFIX, CHUNK
+    from studio.remote.server import MAX_JSON_BYTES, ProtocolError
+
+    token = os.environ["STUDIO_REMOTE_TOKEN"]
+    store = _store(launch=lambda job_id: run_job.spawn(job_id))
+    web = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+    @web.middleware("http")
+    async def auth(request: Request, call_next):
+        header = request.headers.get("authorization", "")
+        if not (header.startswith("Bearer ") and hmac.compare_digest(header[7:].encode(), token.encode())):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        return await call_next(request)
+
+    @web.exception_handler(ProtocolError)
+    async def protocol_error(request: Request, exc: ProtocolError):
+        return JSONResponse({"error": exc.message}, status_code=int(exc.status))
+
+    @web.post(API_PREFIX, status_code=201)
+    async def create(request: Request):
+        raw = await request.body()
+        if len(raw) > MAX_JSON_BYTES:
+            raise HTTPException(413)
+        try:
+            body = json.loads(raw or b"null")
+        except json.JSONDecodeError:
+            raise HTTPException(400, "invalid JSON") from None
+        return await run_in_threadpool(store.create, body)
+
+    @web.put(API_PREFIX + "/{job_id}/inputs/{rel:path}")
+    async def put_input(job_id: str, rel: str, request: Request):
+        length = int(request.headers.get("content-length", "-1"))
+        with tempfile.TemporaryFile() as staged:
+            async for chunk in request.stream():
+                staged.write(chunk)
+            staged.seek(0)
+            chunks = iter(lambda: staged.read(CHUNK), b"")
+            await run_in_threadpool(store.receive_input, job_id, rel, chunks, length)
+        return {"ok": True}
+
+    @web.post(API_PREFIX + "/{job_id}/start", status_code=202)
+    async def start(job_id: str):
+        await run_in_threadpool(store.start, job_id)
+        return {"ok": True}
+
+    @web.get(API_PREFIX + "/{job_id}")
+    async def status(job_id: str):
+        return await run_in_threadpool(store.status, job_id)
+
+    @web.get(API_PREFIX + "/{job_id}/outputs/{rel:path}")
+    async def output(job_id: str, rel: str):
+        path = await run_in_threadpool(store.output_path, job_id, rel)
+        return FileResponse(path, media_type="application/octet-stream")
+
+    @web.delete(API_PREFIX + "/{job_id}")
+    async def delete(job_id: str):
+        await run_in_threadpool(store.delete, job_id)
+        return {"ok": True}
+
+    return web

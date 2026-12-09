@@ -1,0 +1,204 @@
+"""The remote runner against a local mock worker: the real protocol over real HTTP, with a
+fake mascot step standing in for LivePortrait. Synthetic bytes only."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterator, Mapping
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from studio.remote.client import RemoteConfig, RemoteError, RemoteRunner
+from studio.remote.server import JobStore, ProtocolError, serve
+
+TOKEN = "test-token-not-a-secret"
+
+
+def fake_liveportrait(params: Mapping[str, Any], work: Path) -> None:
+    """Stands in for LivePortrait: reads its inputs from the work folder, writes its outputs there."""
+    if params.get("fail"):
+        raise RuntimeError("synthetic failure")
+    if params.get("skip_output"):
+        return
+    face = (work / "camera" / "face.mp4").read_bytes()
+    mascot = (work / "mascots" / "mascot.png").read_bytes()
+    (work / "mascot").mkdir(exist_ok=True)
+    (work / "mascot" / "mascot.mov").write_bytes(b"MASCOT:" + mascot + b"|" + face[::-1])
+    (work / "mascot" / "meta.json").write_text(json.dumps({"fps": params.get("fps")}))
+
+
+OUTPUTS = ("mascot/mascot.mov", "mascot/meta.json")
+
+
+def outputs_in(folder: Path) -> dict[str, Path]:
+    return {rel: folder / rel for rel in OUTPUTS}
+
+
+@pytest.fixture
+def worker(tmp_path: Path) -> Iterator[tuple[str, JobStore, Path]]:
+    store = JobStore(tmp_path / "server", {"liveportrait": fake_liveportrait})
+    server = serve(store, TOKEN)
+    port = server.server_address[1]
+    yield f"http://127.0.0.1:{port}", store, tmp_path / "server"
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.fixture
+def inputs(tmp_path: Path) -> dict[str, Path]:
+    face, mascot = tmp_path / "face.mp4", tmp_path / "mascot.png"
+    face.write_bytes(bytes(range(256)) * 12_000)  # ~3 MB, so chunked streaming is exercised
+    mascot.write_bytes(b"\x89PNG synthetic")
+    return {"camera/face.mp4": face, "mascots/mascot.png": mascot}
+
+
+def client(url: str, token: str = TOKEN) -> RemoteRunner:
+    return RemoteRunner(RemoteConfig(url=url, token=token, poll_interval_s=0.01))
+
+
+def test_round_trip_downloads_outputs_and_deletes_the_remote_copy(worker, inputs, tmp_path):
+    url, _, server_root = worker
+    out = tmp_path / "out"
+    client(url).run("liveportrait", {"fps": 25}, inputs, outputs_in(out))
+    face = inputs["camera/face.mp4"].read_bytes()
+    assert (out / "mascot/mascot.mov").read_bytes() == b"MASCOT:\x89PNG synthetic|" + face[::-1]
+    assert json.loads((out / "mascot/meta.json").read_text()) == {"fps": 25}
+    assert list(server_root.iterdir()) == []
+    assert sorted(p.name for p in (out / "mascot").iterdir()) == ["mascot.mov", "meta.json"]
+
+
+def test_a_failed_step_is_reported_and_the_remote_copy_still_deleted(worker, inputs, tmp_path):
+    url, _, server_root = worker
+    with pytest.raises(RemoteError, match="remote step failed: RuntimeError"):
+        client(url).run("liveportrait", {"fail": True}, inputs, outputs_in(tmp_path / "out"))
+    assert list(server_root.iterdir()) == []
+
+
+def test_a_wrong_token_is_refused(worker, inputs, tmp_path):
+    url, _, _ = worker
+    with pytest.raises(RemoteError, match="HTTP 401"):
+        client(url, token="wrong").run("liveportrait", {}, inputs, outputs_in(tmp_path / "out"))
+
+
+def test_only_allowlisted_steps_leave_the_machine(worker, inputs, tmp_path):
+    url, _, server_root = worker
+    with pytest.raises(RemoteError, match="always runs locally"):
+        client(url).run("privacy-scan", {}, inputs, outputs_in(tmp_path / "out"))
+    assert list(server_root.iterdir()) == []
+
+
+def test_a_step_that_skips_an_output_fails_and_leaves_nothing_behind(worker, inputs, tmp_path):
+    url, _, server_root = worker
+    out = tmp_path / "out"
+    with pytest.raises(RemoteError, match="MissingOutputs"):
+        client(url).run("liveportrait", {"skip_output": True}, inputs, outputs_in(out))
+    assert not out.exists()
+    assert list(server_root.iterdir()) == []
+
+
+def test_paths_must_stay_inside_the_work_folder(worker, inputs, tmp_path):
+    url, _, _ = worker
+    for bad in ("../escape.mp4", "/abs/face.mp4", "a//b", ""):
+        with pytest.raises(RemoteError, match="relative path"):
+            client(url).run(
+                "liveportrait", {}, {bad: inputs["camera/face.mp4"]}, outputs_in(tmp_path / "out")
+            )
+    with pytest.raises(RemoteError, match="relative paths"):
+        client(url).run("liveportrait", {}, inputs, {"../x": tmp_path / "x"})
+
+
+def test_config_comes_from_the_environment_or_the_keychain():
+    config = RemoteConfig.load(
+        {"STUDIO_REMOTE_URL": "https://w.example", "STUDIO_REMOTE_TOKEN": "t"}, lambda s: None
+    )
+    assert (config.url, config.token) == ("https://w.example", "t")
+    items = {"studio-remote-url": "https://k.example", "studio-remote-token": "k"}
+    assert RemoteConfig.load({}, items.get).url == "https://k.example"
+
+
+def test_plain_http_is_refused_for_anything_but_this_machine():
+    with pytest.raises(RemoteError, match="plain http"):
+        RemoteRunner(RemoteConfig(url="http://gpu.example.com", token=TOKEN))
+    RemoteRunner(RemoteConfig(url="https://gpu.example.com", token=TOKEN))
+
+
+def test_server_rejects_escaping_paths_and_bad_checksums(tmp_path):
+    store = JobStore(tmp_path / "s", {"liveportrait": fake_liveportrait})
+    out = ["mascot/mascot.mov"]
+    with pytest.raises(ProtocolError):
+        store.create(
+            {
+                "step": "liveportrait",
+                "inputs": [{"path": "../x", "sha256": "0" * 64, "size": 1}],
+                "outputs": out,
+            }
+        )
+    with pytest.raises(ProtocolError):
+        store.create(
+            {
+                "step": "liveportrait",
+                "inputs": [{"path": "a", "sha256": "0" * 64, "size": 1}],
+                "outputs": ["../o"],
+            }
+        )
+    with pytest.raises(ProtocolError):
+        store.create(
+            {"step": "privacy-scan", "inputs": [{"path": "a", "sha256": "0" * 64, "size": 1}], "outputs": out}
+        )
+    job = store.create(
+        {
+            "step": "liveportrait",
+            "inputs": [{"path": "in/a.bin", "sha256": "0" * 64, "size": 3}],
+            "outputs": out,
+        }
+    )["id"]
+    with pytest.raises(ProtocolError, match="checksum"):
+        store.receive_input(job, "in/a.bin", iter([b"abc"]), 3)
+    with pytest.raises(ProtocolError, match="inputs missing"):
+        store.start(job)
+    assert not (tmp_path / "s" / job / "work" / "in" / "a.bin").exists()
+    with pytest.raises(ProtocolError):
+        store.output_path(job, "in/a.bin")  # only declared outputs can be read back
+
+
+def test_server_state_survives_a_new_store_on_the_same_folder(tmp_path):
+    """The web front and the GPU worker can be different processes sharing a volume."""
+    launched: list[str] = []
+    front = JobStore(tmp_path / "vol", {"liveportrait": fake_liveportrait}, launch=launched.append)
+    face, mascot = b"face", b"png"
+    import hashlib
+
+    job = front.create(
+        {
+            "step": "liveportrait",
+            "params": {"fps": 25},
+            "outputs": list(OUTPUTS),
+            "inputs": [
+                {"path": "camera/face.mp4", "sha256": hashlib.sha256(face).hexdigest(), "size": len(face)},
+                {
+                    "path": "mascots/mascot.png",
+                    "sha256": hashlib.sha256(mascot).hexdigest(),
+                    "size": len(mascot),
+                },
+            ],
+        }
+    )["id"]
+    front.receive_input(job, "camera/face.mp4", iter([face]), len(face))
+    front.receive_input(job, "mascots/mascot.png", [mascot], len(mascot))
+    front.start(job)
+    assert launched == [job] and front.status(job)["status"] == "queued"
+    JobStore(tmp_path / "vol", {"liveportrait": fake_liveportrait}).execute(job)  # the "GPU worker"
+    status = front.status(job)
+    assert status["status"] == "done"
+    assert [o["path"] for o in status["outputs"]] == list(OUTPUTS)
+
+
+def test_client_only_accepts_the_outputs_it_asked_for(worker, tmp_path):
+    url, _, _ = worker
+    wanted = outputs_in(tmp_path / "out")
+    with pytest.raises(RemoteError, match="not asked for"):
+        client(url)._download_all("0" * 32, [{"path": "../../x", "sha256": "0" * 64, "size": 1}], wanted)
+    with pytest.raises(RemoteError, match="every output"):
+        client(url)._download_all("0" * 32, [{"path": OUTPUTS[0], "sha256": "0" * 64, "size": 1}], wanted)
