@@ -18,9 +18,24 @@ def default_plan(duration: float) -> dict:
     }
 
 
+def program_with_cuts(plan: dict) -> list[dict]:
+    """The program with plan.cuts (the editor's reasoned cuts) excluded from every source part."""
+    cuts = [[c["source_in"], c["source_out"]] for c in plan.get("cuts") or []]
+    if not cuts:
+        return plan["program"]
+    return [
+        {**p, "exclude": [*(p.get("exclude") or []), *cuts]} if p.get("type", "source") == "source" else p
+        for p in plan["program"]
+    ]
+
+
 def _params(w: Work) -> dict:
     plan = w.plan
-    return {"program": plan.get("program"), "tighten": plan.get("tighten", {})}
+    params = {"program": plan.get("program"), "tighten": plan.get("tighten", {})}
+    if plan.get("cuts"):  # only when present, so plans without cuts keep their fingerprint
+        # Only the times: rewording a cut's `why` must not re-render the video.
+        params["cuts"] = [[c["source_in"], c["source_out"]] for c in plan["cuts"]]
+    return params
 
 
 def _run(w: Work) -> None:
@@ -34,7 +49,7 @@ def _run(w: Work) -> None:
     )
     words = words_from_whisper(read_json(w / "transcript" / "words.json"))
     speech = read_json(w / "cut" / "speech.json")["speech"] if tighten.silence else None
-    tl = build_timeline(plan["program"], w.source["duration"], words, speech, tighten)
+    tl = build_timeline(program_with_cuts(plan), w.source["duration"], words, speech, tighten)
     write_json(w / "cut" / "timeline.json", tl)
 
 

@@ -8,9 +8,10 @@ Every number below is labelled **measured** (timed on a real run), **published**
 
 ## The short version
 
-- **The default mascot will no longer need a GPU.** The pipeline is switching to audio-driven 2D lip-sync (in progress, not in this change): mouth shapes timed from the audio (Rhubarb-style cues) and composited by ffmpeg, on the CPU, in seconds per minute of video. A 25-minute recording should then take **~14 minutes end to end on the Mac, at $0** (estimated).
+- **The default mascot needs no GPU.** It is audio-driven 2D lip-sync: Rhubarb Lip Sync times mouth shapes from the audio and ffmpeg composites them, all on the CPU. Measured on a 24.9-minute recording: the lip-sync mascot took 11 minutes (659 s, about 51 CPU-minutes), and the whole video took **about 21 minutes end to end on the Mac, at $0**.
 - **For the owner's own videos, no cloud is needed.** Keep running locally.
-- **For a hosted service, the default path costs about a cent a minute on a CPU container** ($0.23 for a 25-minute video on Cloudflare Containers, $0.10 on Modal CPU). The price floor is the $1 minimum up to about 30 minutes of video.
+- **For a hosted service, the default path costs about a cent a minute on a CPU container** ($0.31 for a 25-minute video on Cloudflare Containers, $0.13 on Modal CPU). The price floor is the $1 minimum up to about 20–25 minutes of video.
+- **Planning the edit costs nothing extra locally**: the agent running studio writes the plan on the owner's own subscription (`studio plan`, see `docs/planning.md`). A hosted service calling a model per video (`--planner api`, not built) would add about $0.58 a video on Claude Opus 5.5 or $0.29 on Claude Sonnet 5.5 (25 minutes, ~45k tokens in, ~20k out).
 - **GPU becomes an optional premium mode, "face-copy"** (LivePortrait copies the speaker's face onto the mascot). On the Mac it renders at 1.8 fps, about 8 minutes of compute per minute of mascot (measured: ~3 h for a 25-minute recording), and drains the battery. On a rented GPU it is $0.26–0.57 a video and 13–30 minutes.
 
 ## What each step needs
@@ -19,9 +20,10 @@ Every number below is labelled **measured** (timed on a real run), **published**
 | --- | --- | --- |
 | Transcript (Whisper) | 50.6 s for 24.9 min (measured, mlx_whisper) | No. On CPU, or Workers AI at $0.0005/audio-minute (published) |
 | Privacy scan (OCR on sampled frames) | 334 s for 24.9 min (measured, Apple Vision) | No |
-| Mascot, **lip-sync** (default) | Seconds per minute (estimated; the pipeline job is building it) | **No** |
+| Mascot, **lip-sync** (default) | 659 s for 24.9 min (measured: Rhubarb, 6 pieces at a time, ~3,030 CPU-s) | **No** |
 | Mascot, **face-copy** (premium) | 1.8 fps, median 167 s per 20 s chunk at 15 fps (measured); ~3 h for 25 min | Yes, to be practical |
-| Cut, captions, clips, thumbnails (encodes) | Hardware encoder, about 20 s per cut minute (estimated) | No; software x264 on a CPU box |
+| Cut, captions, clips, thumbnails (encodes) | 229 s for a 19.6-min cut (measured: render 170 s, clips 59 s, VideoToolbox) | No; software x264 on a CPU box |
+| Edit plan (`studio plan`) | 19 s for 48 frames and their OCR, then the agent's own time | No; the model runs in the agent the owner already pays for |
 
 Three places a video can be made:
 
@@ -51,7 +53,7 @@ price floor   = (cost $ × 3 + card fixed fee ÷ videos per charge) ÷ (1 − ca
 | --- | --- | --- | --- |
 | Cut length ÷ recording length | 0.79 | measured | One 24.9-minute recording cut to 19.6 minutes |
 | Privacy-scan OCR | 18 s per video-minute on 4 vCPU | estimated | ~1.2 sampled frames per second of video, ~4 frames/s of OCR (Tesseract-class) on 4 vCPU. The Mac's Vision OCR measured 13.4 s/min. |
-| Lip-sync cues | 3 s per video-minute | estimated | Rhubarb-style phoneme cues from audio, multithreaded. "Seconds per minute" per the pipeline job; to be measured. |
+| Lip-sync cues | 30 s per video-minute on 4 vCPU | estimated from a measurement | Rhubarb used 122 CPU-s per video-minute, one thread per piece (measured on the Mac under Rosetta), split across 4 vCPU. On the Mac, 26.9 s per minute (measured). |
 | Render (cut, captions, clips, thumbnails) | 60 s per cut-minute on 4 vCPU | estimated | Software x264 at 1080p runs at about real time on 4 vCPU; the mascot overlay is a cheap ffmpeg composite |
 | Transcript, hosted | $0.0005 per audio-minute, ~30× real time | published price, estimated speed | Cloudflare Workers AI whisper-large-v3-turbo, chunks in parallel. A CPU alternative: faster-whisper small int8 transcribed ~13 min of audio in 102 s on 8 threads (51 s batched), published in its README. |
 | Mascot frame rate | 15 fps | published | studio's own setting |
@@ -82,8 +84,8 @@ Time is wall-clock, start to finish. Cost covers compute, retries, transcription
 
 | Mascot | 10 min | 25 min | 60 min |
 | --- | --- | --- | --- |
-| Lip-sync (default) | 5m42s | 14m16s | 34m14s |
-| Face-copy | 1h11m | 2h57m | 7h06m |
+| Lip-sync (default) | 8m36s | 21m29s | 51m35s |
+| Face-copy | 1h09m | 2h54m | 6h59m |
 
 **Face-copy on a rented GPU** (`--runner remote`, the rest stays on the Mac): animation time / cost
 
@@ -99,9 +101,9 @@ Time is wall-clock, start to finish. Cost covers compute, retries, transcription
 
 | CPU machine | 10 min | 25 min | 60 min |
 | --- | --- | --- | --- |
-| Cloudflare Containers standard-4 | 11m49s / $0.09 / $1.00 | 29m25s / $0.23 / $1.00 | 1h10m / $0.54 / $1.74 |
-| Modal CPU (8 vCPU, 16 GiB) | 6m07s / $0.04 / $1.00 | 15m10s / $0.10 / $1.00 | 36m17s / $0.24 / $1.00 |
-| Hetzner CCX33 VM (8 vCPU), hourly | 7m02s / $0.25 / $1.00 | 16m05s / $0.26 / $1.00 | 37m12s / $0.28 / $1.00 |
+| Cloudflare Containers standard-4 | 16m19s / $0.12 / $1.00 | 40m40s / $0.31 / $1.02 | 1h37m / $0.74 / $2.36 |
+| Modal CPU (8 vCPU, 16 GiB) | 8m22s / $0.05 / $1.00 | 20m48s / $0.13 / $1.00 | 49m47s / $0.32 / $1.04 |
+| Hetzner CCX33 VM (8 vCPU), hourly | 9m17s / $0.25 / $1.00 | 21m42s / $0.26 / $1.00 | 50m42s / $0.28 / $1.00 |
 
 **Hosted service, face-copy premium** (CPU steps as above, plus the animation on a RunPod RTX 4090): time / cost / floor
 
@@ -115,13 +117,13 @@ A worked example: 25 minutes, hosted, lip-sync, on Cloudflare Containers.
 - Start-up: 5 s.
 - Transcript (Workers AI): $0.013.
 - Privacy scan: 450 s ($0.050).
-- Lip-sync cues: 75 s ($0.008).
+- Lip-sync cues: 750 s ($0.084).
 - Render: 1,185 s ($0.132).
-- Retries: +$0.019. Storage and requests: $0.004. Egress: $0.
-- **Total about $0.23 ($0.009 a minute). The floor is the $1 minimum.**
+- Retries: +$0.027. Storage and requests: $0.004. Egress: $0.
+- **Total about $0.31 ($0.012 a minute). The floor is $1.02.**
 
 What this shows:
-- **Rendering, not the mascot, is now the biggest cost** on the default path. Faster encode settings, or rendering clips at lower resolution, move the total more than anything else.
+- **Rendering is the biggest cost** on the default path, with the lip-sync cues second. Faster encode settings, or rendering clips at lower resolution, move the total more than anything else.
 - **Per-second billing beats hourly for short jobs.** Hetzner's hourly VM is the cheapest per hour but bills a full hour per job: it costs about the same as Cloudflare at 25 minutes, less from about half an hour on, and only overtakes Modal CPU past about 75 minutes.
 - **Face-copy roughly doubles the cost** and adds 5–28 minutes (10- to 60-minute videos), even on the fastest GPU.
 
@@ -140,16 +142,16 @@ Storage and transfer are rounding errors. Card fees are the largest cost after c
 
 ### Suggested price floor
 
-- **Lip-sync (default):** cost about $0.01 per video-minute. The floor is $1 per video up to ~30 minutes, then about $0.03 a minute.
+- **Lip-sync (default):** cost about $0.012 per video-minute on Cloudflare, $0.005 on Modal CPU. The floor is $1 per video up to ~25 minutes, then about $0.04 a minute.
 - **Face-copy (premium):** cost about $0.015–0.02 per video-minute. The floor is about $0.06 a minute (25 min: $1.54 on Cloudflare plus RunPod).
-- **A simple public price that clears every option here: lip-sync at $1 per video up to 30 minutes, then $0.05 a minute; face-copy at $0.15 a minute with a $2 minimum.**
+- **A simple public price that clears every option here: lip-sync at $1 per video up to 20 minutes, then $0.04 a minute; face-copy at $0.15 a minute with a $2 minimum.** A model planning each edit on the API would add its cost on top (about $0.29–0.58 a video, above).
 - This is a floor for covering costs, not a pricing decision. What to charge is a business question for the owner, with Sales and GTM.
 
 ## Options: open source first, then build, then paid
 
 ### 1. Open source and self-hosted (no provider)
 
-- **The Mac.** It costs $0, and with lip-sync a 25-minute video takes ~14 minutes. For the owner's own videos this is the answer. Face-copy still runs here too, overnight, at ~3 h.
+- **The Mac.** It costs $0, and with lip-sync a 25-minute video takes ~21 minutes. For the owner's own videos this is the answer. Face-copy still runs here too, overnight, at ~3 h.
 - **Every default step is open source and CPU-only:** Rhubarb Lip Sync (MIT), ffmpeg (LGPL/GPL; running it on our own servers is not distribution), Whisper and faster-whisper (MIT), Tesseract (Apache 2.0) for OCR off the Mac. Nothing in the default path needs a model provider.
 - **Open-source orchestration ([SkyPilot](https://github.com/skypilot-org/skypilot), [dstack](https://github.com/dstackai/dstack)).** These start jobs on whichever cloud is cheapest and stop them after. They are free software but still need a provider account, so they reduce lock-in, not cost. Worth it only once we use more than one provider.
 - Our runner (`studio/remote/server.py`) is open code with no provider in it. Any machine can run it.
@@ -189,11 +191,11 @@ Storage and transfer are rounding errors. Card fees are the largest cost after c
 ## Recommendation
 
 **For the owner now: keep everything on the Mac. $0 a month, nothing to turn on.**
-- With lip-sync, a 25-minute video takes ~14 minutes locally. No cloud option is faster by enough to matter.
+- With lip-sync, a 25-minute video takes ~21 minutes locally. No cloud option is faster by enough to matter.
 - **Face-copy, when wanted:** Modal, L4, `--runner remote`. At a few videos a week (~13 a month at 25 minutes), about **$7 a month of compute, inside Modal Starter's $30 of free monthly credit, so $0 billed.** RunPod's 4090 would be ~$3.40 a month and twice as fast, but needs a Docker image; benchmark it before a paid launch.
 
 **For a hosted service later: Cloudflare Containers for the CPU steps, Workers AI for transcripts, R2 for files.**
-- $0.23 for a 25-minute video. At the owner's volume, ~$3 a month on top of Workers Paid's $5.
+- $0.31 for a 25-minute video. At the owner's volume, ~$4 a month on top of Workers Paid's $5.
 - Modal CPU is about half the price per video on these estimates, but the difference is cents, and Cloudflare keeps storage, queue, compute and transcription on one account, one bill and one data processor that already runs the owner's other services.
 - Face-copy as a premium add-on through Modal (or RunPod after a benchmark), dispatched by the same queue.
 
@@ -208,7 +210,7 @@ Storage and transfer are rounding errors. Card fees are the largest cost after c
 ## The remote runner (`--runner local|remote`)
 
 - `--runner local` (the default) changes nothing.
-- `--runner remote` sends only the face-copy animation (`REMOTE_STEPS = {"liveportrait"}`) to the worker and runs every other step locally. The lip-sync mascot, once it lands, always runs locally; it is faster than an upload.
+- `--runner remote` sends only the face-copy animation (`REMOTE_STEPS = {"liveportrait"}`) to the worker and runs every other step locally. The lip-sync mascot always runs locally; it is faster than an upload.
 - With no endpoint configured, it stops before any work and names what's missing.
 
 The client speaks one small HTTP protocol, so the same client works with Modal, RunPod, our own box, or the future service:
@@ -287,6 +289,6 @@ CLI / web ──► Cloudflare Worker (API, auth) ──► D1 (users, jobs, mas
 
 ## `studio estimate <recording>`
 
-It prints, for one recording and before anything runs: its real length, cut and size; the time on this Mac for lip-sync and face-copy; face-copy on each GPU; and the hosted cost and price floor on each CPU machine, with and without face-copy. `--coverage` sets the share of the cut with the mascot on screen (by default, from the plan when there is one).
+It prints, for one recording and before anything runs: its real length, cut and size; the time on this Mac for lip-sync and face-copy; face-copy on each GPU; and the hosted cost and price floor on each CPU machine, with and without face-copy; and what planning the edit would cost on the API (`--planner api`, not built) next to $0 for the agent path. `--coverage` sets the share of the cut with the mascot on screen (by default, from the plan when there is one).
 
 It only does arithmetic. It never contacts a provider. When real runs are measured, their numbers replace the estimated speeds in `studio/estimate.py`, labelled `measured`.

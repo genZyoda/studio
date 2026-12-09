@@ -17,6 +17,7 @@ studio status <workdir>               # done / stale / todo for every step
 <workdir>/
   source.json                 what the recording is made of (studio init)
   plan/edit.json              the editorial plan (a person or an agent writes it; see plan-format.md)
+  plan/request/               what the planning agent reads (`studio plan`; see planning.md)
   privacy/decisions.json      the owner's privacy choices (the review page writes it)
   audio/  transcript/  cut/  captions/  privacy/  mascot/  render/  out/  clips/  thumbs/  kit/
   metrics/<step>.json         time and peak memory of each run of a step
@@ -38,9 +39,10 @@ the recording's duration. A cloud runner rewrites those paths to wherever it put
 | audio | no | audio/mic48k.wav, cut/timeline.json | audio/program.wav, audio/loudness.json |
 | captions | no | cut/timeline.json, transcript/words.json | captions/program.srt, captions/program.ass, out/video.srt |
 | privacy-scan | yes, ~2 GB | screen | privacy/flags.json (+ frames/ with flagged frames only, hits.jsonl) |
+| look | yes, ~1 GB (only while a plan is requested) | screen, privacy/frames.json | look/frames.json (frame times and their redacted screen text), look/frames/*.jpg |
 | privacy-report | no | privacy/flags.json, cut/timeline.json (optional) | privacy/report.html, privacy/thumbs/ |
 | mascot | yes, ~3 GB (lipsync) or ~6 GB (liveportrait) | lipsync: cut/timeline.json, audio/program.wav, transcript/words.json, mascot images; liveportrait: cut/timeline.json, camera, mascot images | mascot/track.mp4 (program length; 30 fps lipsync, 15 fps liveportrait), mascot/track.json |
-| render | yes, ~4 GB | screen, cut/timeline.json, audio/program.wav, audio/loudness.json, mascot/track.mp4, privacy/flags.json + decisions.json, captions/program.ass (if burned) | out/video.mp4, render/render.json |
+| render | yes, ~4 GB | screen, cut/timeline.json, audio/program.wav, audio/loudness.json, mascot/track.mp4 (or the camera, with no mascot), privacy/flags.json + decisions.json, captions/program.ass (if burned) | out/video.mp4, render/render.json |
 | clips | yes, ~2 GB | out/video.mp4, cut/timeline.json, transcript/words.json | clips/*.mp4, clips/clips.json |
 | thumbnails | no | out/video.mp4, cut/timeline.json | thumbs/*.jpg, thumbs/thumbnails.json |
 | kit | no | cut/timeline.json, plan/edit.json, clips/clips.json, thumbs/thumbnails.json | kit/upload-kit.md |

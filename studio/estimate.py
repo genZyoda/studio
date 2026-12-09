@@ -46,7 +46,10 @@ OCR_S_PER_MIN = Figure(
     18.0, "estimated", "privacy scan: ~1.2 sampled frames/s of video, ~4 frames/s OCR on 4 vCPU"
 )
 LIPSYNC_S_PER_MIN = Figure(
-    3.0, "estimated", "mouth cues from audio (Rhubarb-style) on 4 vCPU; 'seconds per minute'"
+    30.0,
+    "estimated",
+    "Rhubarb's mouth cues took 122 CPU-s per video-minute, one thread per piece (measured on the Mac "
+    "under Rosetta: 3030 CPU-s for 24.9 min), split across 4 vCPU",
 )
 RENDER_S_PER_PROGRAM_MIN = Figure(
     60.0, "estimated", "software x264 1080p render, clips and thumbnails on 4 vCPU (about real time)"
@@ -59,8 +62,12 @@ TRANSCRIBE_X_HOSTED = Figure(30.0, "estimated", "Workers AI on 30 s chunks in pa
 # --- On this Mac ---------------------------------------------------------------------------------
 MAC_TRANSCRIBE_X = Figure(29.5, "measured", f"mlx_whisper took 50.6 s, {MAC_RUN}")
 MAC_OCR_S_PER_MIN = Figure(13.4, "measured", f"Vision OCR privacy scan took 334 s, {MAC_RUN}")
-MAC_LIPSYNC_S_PER_MIN = Figure(3.0, "estimated", "the local job reports seconds per minute; to be measured")
-MAC_RENDER_S_PER_PROGRAM_MIN = Figure(20.0, "estimated", "VideoToolbox hardware encode; to be measured")
+MAC_LIPSYNC_S_PER_MIN = Figure(
+    26.9, "measured", f"lip-sync mascot 659 s (6 Rhubarb pieces at a time) + track encode 10 s, {MAC_RUN}"
+)
+MAC_RENDER_S_PER_PROGRAM_MIN = Figure(
+    11.7, "measured", f"VideoToolbox render 170 s + clips 59 s for a 19.6-min cut, {MAC_RUN}"
+)
 MAC_FACECOPY_FPS = Figure(
     1.8, "measured", f"LivePortrait on MPS, median 167 s per 300-frame chunk, {MAC_RUN}"
 )
@@ -189,6 +196,39 @@ GPU_OFFERS: tuple[GpuOffer, ...] = (
 )
 
 
+# --- Planning the edit with a model ------------------------------------------------------------
+# By default the agent running studio writes the plan on the owner's own subscription: $0 extra.
+# `--planner api` (a hosted service) would call a model per video; these price that call.
+PLAN_TEXT_TOKENS_PER_MIN = Figure(
+    425.0,
+    "measured",
+    f"plan request transcript and screen text, 42 kB at about 4 characters a token, {MAC_RUN}",
+)
+PLAN_TEXT_TOKENS_FIXED = Figure(1800.0, "measured", "instructions and the plan's JSON schema in the request")
+PLAN_FRAMES = Figure(48.0, "published", "studio's look step: at most 48 frames a video")
+IMAGE_TOKENS = Figure(691.0, "published", "Claude vision: about width x height / 750 tokens; 960x540 frames")
+PLAN_OUTPUT_TOKENS = Figure(
+    20000.0, "estimated", "the plan JSON (~6k tokens) plus the model's thinking before it"
+)
+PLAN_MODELS: tuple[tuple[str, Figure, Figure], ...] = (
+    (
+        "Claude Opus 5.5",
+        Figure(4.0, "published", "Anthropic API, $ per million input tokens"),
+        Figure(20.0, "published", "Anthropic API, $ per million output tokens"),
+    ),
+    (
+        "Claude Sonnet 5.5",
+        Figure(2.0, "published", "Anthropic API, $ per million input tokens"),
+        Figure(10.0, "published", "Anthropic API, $ per million output tokens"),
+    ),
+    (
+        "Claude Haiku 5.5",
+        Figure(0.10, "published", "Anthropic API, $ per million input tokens (prompts under 100k)"),
+        Figure(0.50, "published", "Anthropic API, $ per million output tokens"),
+    ),
+)
+
+
 @dataclass(frozen=True)
 class Cost:
     seconds: float  # wall-clock
@@ -297,6 +337,30 @@ def price_floor(cost_usd: float) -> float:
     return max(MIN_PRICE_USD, math.ceil(round(gross * 100.0, 6)) / 100.0)
 
 
+def planner_tokens(
+    minutes: float, request_chars: int | None = None, frames: int | None = None
+) -> tuple[int, int]:
+    """(input, output) tokens of one plan call: the request text, its frames and the answer."""
+    text = (
+        request_chars / 4.0
+        if request_chars is not None
+        else PLAN_TEXT_TOKENS_FIXED.value + minutes * PLAN_TEXT_TOKENS_PER_MIN.value
+    )
+    n = PLAN_FRAMES.value if frames is None else frames
+    return int(text + n * IMAGE_TOKENS.value), int(PLAN_OUTPUT_TOKENS.value)
+
+
+def planner_api(
+    minutes: float, model: str, request_chars: int | None = None, frames: int | None = None
+) -> float:
+    """$ for one plan call on the API (`--planner api`, not built). One call, no retries counted."""
+    tin, tout = planner_tokens(minutes, request_chars, frames)
+    for name, pin, pout in PLAN_MODELS:
+        if name == model:
+            return (tin * pin.value + tout * pout.value) / 1e6
+    raise KeyError(f"unknown model {model!r}")
+
+
 def cpu_by_key(key: str) -> CpuOffer:
     for o in CPU_OFFERS:
         if o.key == key:
@@ -317,6 +381,8 @@ def all_figures() -> list[Figure]:
         found += [o.usd_per_s, o.cold_start_s]
     for g in GPU_OFFERS:
         found += [g.usd_per_s, g.fps, g.cold_start_s]
+    for _name, pin, pout in PLAN_MODELS:
+        found += [pin, pout]
     return found
 
 
@@ -387,7 +453,39 @@ def tables(
         )
     out.append(_table(rows))
     out.append(f"  (face-copy priced on the cheapest GPU here: {cheapest_gpu.label})")
+    out += ["", planner_text(minutes)]
     return "\n".join(out)
+
+
+def planner_text(minutes: float, request_chars: int | None = None, frames: int | None = None) -> str:
+    tin, tout = planner_tokens(minutes, request_chars, frames)
+    rows: list[tuple[str, ...]] = [("Model", "Per video")]
+    rows += [
+        (name, f"${planner_api(minutes, name, request_chars, frames):.2f}") for name, _i, _o in PLAN_MODELS
+    ]
+    return "\n".join(
+        [
+            "Planning the edit (cuts, chapters, clips, titles):",
+            "  the agent running studio, on the owner's own subscription (default)  $0 extra",
+            f"  --planner api, a model called per video (not built; ~{tin // 1000}k tokens in, ~{tout // 1000}k out):",
+            _table(rows),
+        ]
+    )
+
+
+def planner_report(target: Path) -> str:
+    """The API planner's cost for one work folder, from its real plan request when there is one."""
+    rec = describe(target)
+    req = target / "plan" / "request" / "request.md"
+    frames_doc = target / "look" / "frames.json"
+    chars = len(req.read_text()) if req.exists() else None
+    frames = None
+    if frames_doc.exists():
+        import json
+
+        frames = len(json.loads(frames_doc.read_text()).get("frames", []))
+    basis = "from its plan request" if chars is not None else "estimated from its length"
+    return f"Recording: {rec.minutes:.1f} min ({basis})\n\n{planner_text(rec.minutes, chars, frames)}"
 
 
 @dataclass(frozen=True)

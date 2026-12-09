@@ -32,18 +32,32 @@ def _work_for(target: str, name: str | None, mic: str | None = None, camera: str
     raise SystemExit(f"{target}: not a Cap recording folder or a studio work folder")
 
 
-def _ensure_plan(w: Work, plan_file: str | None, mascot: str | None, mode: str | None = None) -> None:
+def _ensure_plan(
+    w: Work, plan_file: str | None, mascot: str | None, mode: str | None = None, no_mascot: bool = False
+) -> None:
     dest = w / "plan" / "edit.json"
     if plan_file:
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(plan_file, dest)
     if not dest.exists():
         write_json(dest, default_plan(w.source["duration"]))
-        print(f"[studio] wrote a default plan (whole recording, tightened): {dest}", file=sys.stderr)
+        print(
+            f"[studio] wrote a default plan (whole recording, tightened): {dest}\n"
+            f"[studio] for an edited cut, have an agent plan it first: studio plan {w.path}",
+            file=sys.stderr,
+        )
+    if no_mascot:
+        if mascot or mode:
+            raise SystemExit("--no-mascot can't be combined with --mascot or --mascot-mode")
+        plan = read_json(dest)
+        if plan.get("mascot") != "none":
+            plan["mascot"] = "none"
+            write_json(dest, plan)
+        return
     want = {k: v for k, v in (("name", mascot), ("mode", mode)) if v}
     if want:
         plan = read_json(dest)
-        cur = plan.get("mascot") or {}
+        cur = plan.get("mascot") if isinstance(plan.get("mascot"), dict) else {}
         if any(cur.get(k) != v for k, v in want.items()):
             plan["mascot"] = {**cur, **want}
             write_json(dest, plan)
@@ -61,7 +75,7 @@ def cmd_init(a) -> None:
         init_work(w, src)
     else:
         w = _work_for(a.target, a.name, a.mic, a.camera)
-    _ensure_plan(w, a.plan, a.mascot, a.mascot_mode)
+    _ensure_plan(w, a.plan, a.mascot, a.mascot_mode, a.no_mascot)
     print(w.path)
 
 
@@ -76,7 +90,7 @@ def _use_runner(kind: str | None) -> None:
 def cmd_make(a) -> None:
     _use_runner(a.runner)
     w = _work_for(a.target, a.name, a.mic, a.camera)
-    _ensure_plan(w, a.plan, a.mascot, a.mascot_mode)
+    _ensure_plan(w, a.plan, a.mascot, a.mascot_mode, a.no_mascot)
     order = steps.ORDER
     if a.only:
         order = [s for s in order if s in a.only.split(",")]
@@ -103,6 +117,142 @@ def cmd_step(a) -> None:
     _use_runner(a.runner)
     w = Work(Path(a.workdir))
     steps.run_step(w, a.name, force=a.force, wait=not a.no_wait)
+
+
+PLANNERS = ("agent", "api")
+# Settings the owner (or studio) set that are not editorial: a checked draft keeps them from the
+# current plan unless it sets them itself, so manual blurs or an output name are never dropped.
+OWNER_KEYS = ("privacy", "output", "captions", "transcribe", "look", "camera", "tighten")
+
+
+def _keep_owner_settings(plan: dict, current: dict) -> dict:
+    out = dict(plan)
+    for key in OWNER_KEYS:
+        if key in current and key not in plan:
+            out[key] = current[key]
+            print(f"note: kept {key} from the current plan")
+    cm, pm = current.get("mascot"), plan.get("mascot")
+    if pm is None and cm is not None:
+        out["mascot"] = cm
+        print("note: kept mascot from the current plan")
+    elif isinstance(pm, dict) and isinstance(cm, dict):
+        extra = {k: v for k, v in cm.items() if k not in pm and k not in ("name", "parts", "why")}
+        if extra:
+            out["mascot"] = {**pm, **extra}
+            print(f"note: kept mascot settings {', '.join(sorted(extra))} from the current plan")
+    return out
+
+
+def _words(w: Work) -> list:
+    from .timeline import words_from_whisper
+
+    path = w / "transcript" / "words.json"
+    if not path.exists():
+        raise SystemExit(f"no transcript yet in {w.path}; run: studio plan {w.path}")
+    return words_from_whisper(read_json(path))
+
+
+def _mascot_names() -> list[str]:
+    root = config.mascots_dir()
+    return sorted(d.name for d in root.iterdir() if (d / "mascot.json").exists()) if root.exists() else []
+
+
+def _in_work(w: Work, f: str) -> Path:
+    p = Path(f).expanduser()
+    return p if p.is_absolute() else w / f
+
+
+def cmd_plan(a) -> None:
+    from . import planning
+
+    if a.check or a.compare:
+        w = Work(Path(a.target).expanduser())
+        if not (w / "source.json").exists():
+            raise SystemExit(f"{a.target}: not a studio work folder")
+        words = _words(w)
+        duration = float(w.source["duration"])
+    if a.compare:
+        pa, pb = (_in_work(w, f) for f in a.compare)
+        plans = [read_json(p) for p in (pa, pb)]
+        lines = planning.lines(words)
+
+        def said(x: float, y: float) -> str:
+            text = " ".join(ln["text"] for ln in lines if x - 0.5 <= ln["t0"] < y)
+            return (text[:90] + "…") if len(text) > 90 else text
+
+        c = planning.compare(plans[0], plans[1], duration, words)
+        print(planning.compare_text(c, pa.stem, pb.stem, said))
+        return
+    if a.check:
+        src = _in_work(w, a.check)
+        try:
+            draft = json.loads(src.read_text())
+        except FileNotFoundError:
+            raise SystemExit(f"{src}: no such plan") from None
+        except ValueError as e:
+            raise SystemExit(f"{src}: not valid JSON ({e})") from None
+        plan, errors, notes = planning.check_plan(draft, duration, words, _mascot_names())
+        for n in notes:
+            print(f"note: {n}")
+        for e in errors:
+            print(f"error: {e}")
+        if errors:
+            raise SystemExit(f"{len(errors)} problem(s) in {src}; fix them and check again")
+        out = _in_work(w, a.out)
+        plan = _keep_owner_settings(plan, read_json(w / "plan" / "edit.json", {}))
+        kept = planning.length(planning.kept_seconds(plan, duration))
+        if out.exists() and read_json(out) != plan:
+            shutil.copyfile(out, out.with_suffix(".prev.json"))
+        write_json(out, plan)
+        print(
+            f"plan OK: keeps {kept / 60:.1f} of {duration / 60:.1f} min before tightening, "
+            f"{len(plan.get('cuts') or [])} cuts, {len(plan.get('clips') or [])} clips, "
+            f"{len(plan.get('chapters') or [])} chapters -> {out}"
+        )
+        if out == w / "plan" / "edit.json":
+            print(f"render it with: studio make {w.path}")
+        return
+    if a.planner == "api":
+        print(estimate.planner_report(Path(a.target).expanduser()))
+        raise SystemExit(
+            "--planner api is not built: studio doesn't call a paid model. Use the default "
+            "(--planner agent): the agent running studio writes the plan from the request."
+        )
+    w = _work_for(a.target, a.name, a.mic, a.camera)
+    req = w / "plan" / "request"
+    req.mkdir(parents=True, exist_ok=True)  # also switches the look step on
+    for name in ("prep-audio", "transcribe", "privacy-scan", "look"):
+        steps.run_isolated(w, name)
+    words = _words(w)
+    duration = float(w.source["duration"])
+    looked = read_json(w / "look" / "frames.json", {"frames": []})["frames"]
+    frames = [{**f, "file": str(w / f["file"])} for f in looked]
+    from .privacy_rules import Rules
+    from .steps.look import redact
+
+    rules = Rules.load(config.private_terms_file())
+    lines = planning.lines(words)
+    lines = [
+        {**ln, "text": t} for ln, t in zip(lines, redact([ln["text"] for ln in lines], rules), strict=True)
+    ]
+    text = planning.request_markdown(
+        title=w.name,
+        duration=duration,
+        has_camera=bool(w.source.get("camera")),
+        mascots=_mascot_names(),
+        text_lines=lines,
+        gaps=planning.pauses(words, duration),
+        changes=planning.screen_changes(read_json(w / "privacy" / "frames.json", [])),
+        frames=frames,
+        draft_path=str(w / "plan" / "draft.json"),
+        check_cmd=f"studio plan {w.path} --check",
+    )
+    (req / "request.md").write_text(text)
+    write_json(req / "schema.json", planning.PLAN_SCHEMA)
+    print(f"Plan request: {req / 'request.md'} ({len(text) // 1000} kB, {len(frames)} frames)")
+    print(
+        f"Next: an agent reads it, writes {w / 'plan' / 'draft.json'}, then runs: studio plan {w.path} --check"
+    )
 
 
 def cmd_estimate(a) -> None:
@@ -192,6 +342,11 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument(
         "--mascot-mode", choices=MODES, help="lipsync (default: mouth shapes from the audio) or liveportrait"
     )
+    s.add_argument(
+        "--no-mascot",
+        action="store_true",
+        help="no mascot: show the speaker's own camera (sets mascot: none)",
+    )
     s.add_argument("--mic", help="use this file's audio instead of the recording's mic track")
     s.add_argument("--camera", help="use this camera video instead of the recording's camera track")
     s.add_argument("--until", choices=steps.ORDER, help="stop after this step")
@@ -226,7 +381,40 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--plan")
     s.add_argument("--mascot")
     s.add_argument("--mascot-mode", choices=MODES)
+    s.add_argument("--no-mascot", action="store_true")
     s.set_defaults(fn=cmd_init)
+
+    s = sub.add_parser(
+        "plan",
+        help="have an agent decide the edit: write the plan request, check a plan, or compare two",
+        description=(
+            "Without options: run what the request needs (transcript, privacy scan, frames) and write "
+            "plan/request/request.md for the agent running studio. The agent writes plan/draft.json; "
+            "--check validates it and installs it as plan/edit.json. See docs/planning.md."
+        ),
+    )
+    s.add_argument("target", help="a Cap recording folder or a studio work folder")
+    s.add_argument("--name", help="work folder name (default: from the recording)")
+    s.add_argument("--mic")
+    s.add_argument("--camera")
+    s.add_argument(
+        "--planner",
+        choices=PLANNERS,
+        default="agent",
+        help="agent (default): the agent running studio writes the plan; api: a paid service (not built)",
+    )
+    s.add_argument(
+        "--check",
+        nargs="?",
+        const="plan/draft.json",
+        metavar="FILE",
+        help="check a plan (default plan/draft.json)",
+    )
+    s.add_argument("--out", default="plan/edit.json", help="where --check installs a passing plan")
+    s.add_argument(
+        "--compare", nargs=2, metavar=("A", "B"), help="compare two plans (paths in the work folder)"
+    )
+    s.set_defaults(fn=cmd_plan)
 
     s = sub.add_parser("step", help="run one step on a work folder")
     s.add_argument("name", choices=steps.ORDER)

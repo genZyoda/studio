@@ -63,13 +63,23 @@ LP_DEFAULTS = {
 }
 
 
+def mascot_conf(plan: dict) -> dict:
+    """plan.mascot as a dict: an object as written, `"none"` as {"name": None, "none": True}."""
+    m = plan.get("mascot")
+    if m == "none":
+        return {"name": None, "none": True}
+    return m if isinstance(m, dict) else {}
+
+
 def mascot_name(w: Work) -> str | None:
-    env = os.environ.get("STUDIO_MASCOT")
-    return env or (w.plan.get("mascot") or {}).get("name")
+    conf = mascot_conf(w.plan)
+    if conf.get("none"):
+        return None  # the plan says no mascot: the camera shows instead
+    return os.environ.get("STUDIO_MASCOT") or conf.get("name")
 
 
 def mascot_mode(w: Work) -> str:
-    mode = os.environ.get("STUDIO_MASCOT_MODE") or (w.plan.get("mascot") or {}).get("mode") or "lipsync"
+    mode = os.environ.get("STUDIO_MASCOT_MODE") or mascot_conf(w.plan).get("mode") or "lipsync"
     if mode not in MODES:
         raise SystemExit(f"mascot mode {mode!r}: choose one of {', '.join(MODES)}")
     return mode
@@ -94,7 +104,7 @@ def mascot_spec(name: str) -> tuple[Path, dict]:
 def _settings(w: Work) -> dict:
     mode = mascot_mode(w)
     base = LIPSYNC_DEFAULTS if mode == "lipsync" else DEFAULTS
-    s = {**base, **{k: v for k, v in (w.plan.get("mascot") or {}).items() if k in base}}
+    s = {**base, **{k: v for k, v in mascot_conf(w.plan).items() if k in base}}
     if int(s["size"]) % 2:
         raise SystemExit(f"mascot size must be even (video frames are 4:2:0), got {s['size']}")
     name = mascot_name(w)
@@ -131,7 +141,7 @@ def _settings(w: Work) -> dict:
 
 
 def _enabled_parts(w: Work) -> set[str] | None:
-    parts = (w.plan.get("mascot") or {}).get("parts")
+    parts = mascot_conf(w.plan).get("parts")
     return set(parts) if parts else None
 
 

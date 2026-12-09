@@ -89,9 +89,9 @@ def test_report_reads_a_work_folder_without_running_anything(tmp_path):
 
 
 def test_the_public_prices_in_the_doc_clear_every_option():
-    """docs/cloud.md: lip-sync $1 up to 30 min then $0.05/min; face-copy $0.15/min, $2 minimum."""
+    """docs/cloud.md: lip-sync $1 up to 20 min then $0.04/min; face-copy $0.15/min, $2 minimum."""
     for minutes in range(1, 181):
-        lipsync_price = 1.0 if minutes <= 30 else 1.0 + 0.05 * (minutes - 30)
+        lipsync_price = 1.0 if minutes <= 20 else 1.0 + 0.04 * (minutes - 20)
         facecopy_price = max(2.0, 0.15 * minutes)
         for cpu in E.CPU_OFFERS:
             assert lipsync_price + 1e-9 >= E.hosted(minutes, cpu).floor
