@@ -4,7 +4,7 @@ fake mascot step standing in for LivePortrait. Synthetic bytes only."""
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -16,7 +16,9 @@ from studio.remote.server import JobStore, ProtocolError, serve
 TOKEN = "test-token-not-a-secret"
 
 
-def fake_liveportrait(params: Mapping[str, Any], work: Path) -> None:
+def fake_liveportrait(
+    params: Mapping[str, Any], work: Path, cancelled: Callable[[], bool] = lambda: False
+) -> None:
     """Stands in for LivePortrait: reads its inputs from the work folder, writes its outputs there."""
     if params.get("fail"):
         raise RuntimeError("synthetic failure")
@@ -65,7 +67,7 @@ def test_round_trip_downloads_outputs_and_deletes_the_remote_copy(worker, inputs
     face = inputs["camera/face.mp4"].read_bytes()
     assert (out / "mascot/mascot.mov").read_bytes() == b"MASCOT:\x89PNG synthetic|" + face[::-1]
     assert json.loads((out / "mascot/meta.json").read_text()) == {"fps": 25}
-    assert list(server_root.iterdir()) == []
+    assert [p.name for p in server_root.iterdir() if p.name != ".deleted"] == []
     assert sorted(p.name for p in (out / "mascot").iterdir()) == ["mascot.mov", "meta.json"]
 
 
@@ -73,7 +75,7 @@ def test_a_failed_step_is_reported_and_the_remote_copy_still_deleted(worker, inp
     url, _, server_root = worker
     with pytest.raises(RemoteError, match="remote step failed: RuntimeError"):
         client(url).run("liveportrait", {"fail": True}, inputs, outputs_in(tmp_path / "out"))
-    assert list(server_root.iterdir()) == []
+    assert [p.name for p in server_root.iterdir() if p.name != ".deleted"] == []
 
 
 def test_a_wrong_token_is_refused(worker, inputs, tmp_path):
@@ -86,7 +88,7 @@ def test_only_allowlisted_steps_leave_the_machine(worker, inputs, tmp_path):
     url, _, server_root = worker
     with pytest.raises(RemoteError, match="always runs locally"):
         client(url).run("privacy-scan", {}, inputs, outputs_in(tmp_path / "out"))
-    assert list(server_root.iterdir()) == []
+    assert [p.name for p in server_root.iterdir() if p.name != ".deleted"] == []
 
 
 def test_a_step_that_skips_an_output_fails_and_leaves_nothing_behind(worker, inputs, tmp_path):
@@ -95,7 +97,7 @@ def test_a_step_that_skips_an_output_fails_and_leaves_nothing_behind(worker, inp
     with pytest.raises(RemoteError, match="MissingOutputs"):
         client(url).run("liveportrait", {"skip_output": True}, inputs, outputs_in(out))
     assert not out.exists()
-    assert list(server_root.iterdir()) == []
+    assert [p.name for p in server_root.iterdir() if p.name != ".deleted"] == []
 
 
 def test_paths_must_stay_inside_the_work_folder(worker, inputs, tmp_path):
@@ -202,3 +204,71 @@ def test_client_only_accepts_the_outputs_it_asked_for(worker, tmp_path):
         client(url)._download_all("0" * 32, [{"path": "../../x", "sha256": "0" * 64, "size": 1}], wanted)
     with pytest.raises(RemoteError, match="every output"):
         client(url)._download_all("0" * 32, [{"path": OUTPUTS[0], "sha256": "0" * 64, "size": 1}], wanted)
+
+
+def _ready_job(store: JobStore) -> str:
+    import hashlib
+
+    data = b"face"
+    job = store.create(
+        {
+            "step": "liveportrait",
+            "params": {},
+            "outputs": ["out/a.mp4"],
+            "inputs": [
+                {"path": "in/face.mp4", "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
+            ],
+        }
+    )["id"]
+    store.receive_input(job, "in/face.mp4", [data], len(data))
+    return job
+
+
+def test_deleting_a_running_job_stops_it_and_nothing_comes_back(tmp_path):
+    import threading
+
+    started, stopped = threading.Event(), threading.Event()
+
+    def slow_step(params: Mapping[str, Any], work: Path, cancelled: Callable[[], bool]) -> None:
+        started.set()
+        for _ in range(500):
+            if cancelled():
+                stopped.set()
+                break
+            threading.Event().wait(0.01)
+        (work / "out").mkdir(parents=True, exist_ok=True)  # a step that writes even after cancel
+        (work / "out" / "a.mp4").write_bytes(b"late")
+
+    cancelled_handles: list[str] = []
+    done = threading.Event()
+    store = JobStore(
+        tmp_path / "s",
+        {"liveportrait": slow_step},
+        launch=lambda job_id: (
+            threading.Thread(target=lambda: (store.execute(job_id), done.set()), daemon=True).start() or "h-1"
+        ),
+        cancel=cancelled_handles.append,
+    )
+    job = _ready_job(store)
+    store.start(job)
+    assert started.wait(5)
+    store.delete(job)
+    assert stopped.wait(5) and done.wait(5)
+    assert cancelled_handles == ["h-1"]
+    assert not (tmp_path / "s" / job).exists()
+    with pytest.raises(ProtocolError):
+        store.status(job)
+
+
+def test_old_jobs_are_swept_even_without_a_delete(tmp_path):
+    now = [1_000_000.0]
+    store = JobStore(
+        tmp_path / "s", {"liveportrait": fake_liveportrait}, launch=lambda job_id: None, clock=lambda: now[0]
+    )
+    old = _ready_job(store)
+    import os
+
+    os.utime(tmp_path / "s" / old / "job.json", (now[0] - 2 * 86400, now[0] - 2 * 86400))
+    fresh = _ready_job(store)  # creating a job sweeps
+    assert not (tmp_path / "s" / old).exists()
+    assert store.status(fresh)["status"] == "created"

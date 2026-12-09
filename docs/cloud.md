@@ -11,7 +11,7 @@ Every number below is labelled **measured** (timed on a real run), **published**
 - **The default mascot no longer needs a GPU.** It is now audio-driven 2D lip-sync: mouth shapes timed from the audio (Rhubarb-style cues) and composited by ffmpeg, on the CPU, in seconds per minute of video. A 25-minute recording takes **~14 minutes end to end on the Mac, at $0**.
 - **For the owner's own videos, no cloud is needed.** Keep running locally.
 - **For a hosted service, the default path costs about a cent a minute on a CPU container** ($0.23 for a 25-minute video on Cloudflare Containers, $0.10 on Modal CPU). The price floor is the $1 minimum up to about 30 minutes of video.
-- **GPU becomes an optional premium mode, "face-copy"** (LivePortrait copies the speaker's face onto the mascot). On the Mac it took ~24 minutes of compute per minute of video (measured: ~3 h for a 25-minute recording). On a rented GPU it is $0.26–0.57 a video and 13–30 minutes.
+- **GPU becomes an optional premium mode, "face-copy"** (LivePortrait copies the speaker's face onto the mascot). On the Mac it renders at 1.8 fps, about 8 minutes of compute per minute of mascot (measured: ~3 h for a 25-minute recording), and drains the battery. On a rented GPU it is $0.26–0.57 a video and 13–30 minutes.
 
 ## What each step needs
 
@@ -122,7 +122,7 @@ A worked example: 25 minutes, hosted, lip-sync, on Cloudflare Containers.
 
 What this shows:
 - **Rendering, not the mascot, is now the biggest cost** on the default path. Faster encode settings, or rendering clips at lower resolution, move the total more than anything else.
-- **Per-second billing beats hourly for short jobs.** Hetzner's hourly VM is the cheapest per hour but bills a full hour, so it only wins on videos of an hour or more.
+- **Per-second billing beats hourly for short jobs.** Hetzner's hourly VM is the cheapest per hour but bills a full hour, so it only comes close on videos of an hour or more.
 - **Face-copy roughly doubles the cost** and adds 10–30 minutes, even on the fastest GPU.
 
 ### Costs other than compute, per video
@@ -142,10 +142,10 @@ Storage and transfer are rounding errors. Card fees are the largest cost after c
 
 - **Lip-sync (default):** cost about $0.01 per video-minute. The floor is $1 per video up to ~30 minutes, then about $0.03 a minute.
 - **Face-copy (premium):** cost about $0.015–0.02 per video-minute. The floor is about $0.06 a minute (25 min: $1.54 on Cloudflare plus RunPod).
-- **A simple public price that clears every option here with room to spare: $1 per video up to 30 minutes on lip-sync, and $0.10 per minute for face-copy.**
+- **A simple public price that clears every option here: lip-sync at $1 per video up to 30 minutes, then $0.05 a minute; face-copy at $0.15 a minute with a $2 minimum.**
 - This is a floor for covering costs, not a pricing decision. What to charge is a business question for the owner, with Sales and GTM.
 
-## Options, in Nick's order
+## Options: open source first, then build, then paid
 
 ### 1. Open source and self-hosted (no provider)
 
@@ -219,12 +219,13 @@ PUT    /v1/jobs/{id}/inputs/{path}    raw bytes (server checks sha256 and size)
 POST   /v1/jobs/{id}/start            → 202
 GET    /v1/jobs/{id}                  → {status: created|queued|running|done|failed, outputs?, error?}
 GET    /v1/jobs/{id}/outputs/{path}   raw bytes (client checks sha256); only outputs declared at creation
-DELETE /v1/jobs/{id}                  deletes every input and output; always called, also on failure
+DELETE /v1/jobs/{id}                  stops the job if it is running and deletes every input and output;
+                                      always called, also on failure
 ```
 
 - Auth is `Authorization: Bearer <token>`. The endpoint and token come from `STUDIO_REMOTE_URL` and `STUDIO_REMOTE_TOKEN`, or the Keychain, never from files in the repo. Plain `http://` is refused except to this machine.
 - Files stream in 1 MB chunks and are checksummed both ways. Paths are relative, plain segments only, so neither side can write outside its job folder.
-- A failed or timed-out job leaves no outputs, so the step simply reruns. Chunks already finished locally are skipped.
+- A failed, timed-out or interrupted run sends DELETE, which cancels the remote work (Modal's call is cancelled; the worker's step stops at its next check) and removes the job, including anything the step writes after the delete. The server also sweeps any job older than a day, for a client that never got to send DELETE. The step then simply reruns, skipping chunks already finished locally.
 - `studio/remote/server.py` is the reference server. It keeps its state on disk, so a web front and a GPU worker can share a volume. The tests run the real client against it over HTTP with a fake LivePortrait step. `studio/remote/modal_app.py` wraps the same store for Modal and is not deployed.
 
 ## The multi-user service (design only)

@@ -26,9 +26,10 @@ CHUNK = 1024 * 1024
 REMOTE_STEPS = frozenset({"liveportrait"})
 STATUSES = ("created", "queued", "running", "done", "failed")
 
-# A step as a remote worker runs it: its params, and a work folder holding its inputs at their
-# relative paths, where it writes its outputs.
-WorkerStep = Callable[[Mapping[str, Any], Path], None]
+# A step as a remote worker runs it: its params; a work folder holding its inputs at their
+# relative paths, where it writes its outputs; and `cancelled()`, true once the client deleted
+# the job, which a long step checks so it stops instead of writing into a deleted job.
+WorkerStep = Callable[[Mapping[str, Any], Path, Callable[[], bool]], None]
 MAX_DEPTH = 6
 
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")

@@ -14,6 +14,7 @@ import json
 import os
 import shutil
 import threading
+import time
 import uuid
 from collections.abc import Callable, Iterable, Mapping
 from http import HTTPStatus
@@ -24,6 +25,10 @@ from typing import Any
 from .protocol import API_PREFIX, CHUNK, REMOTE_STEPS, WorkerStep, sha256_file, valid_job_id, valid_path
 
 MAX_JSON_BYTES = 1024 * 1024
+# Jobs older than this are removed whatever their state: past the client's own timeout, so
+# nothing is still waiting on them. The backstop for a client that never sent DELETE.
+JOB_TTL_S = 24 * 3600.0
+TOMBSTONES = ".deleted"
 
 
 class MissingOutputs(Exception):
@@ -42,30 +47,43 @@ class JobStore:
 
     Inputs land in the work folder at their relative paths; the step writes its outputs there.
     `steps` maps a step name to the function that runs it. `launch(job_id)` starts a job's
-    work; by default a thread in this process calls `execute`. Modal passes a function that
-    spawns the GPU worker instead. `sync_in`/`sync_out` let a shared volume reload before
-    reads and commit after writes.
+    work and may return a handle (kept in `job.json`); by default a thread in this process
+    calls `execute`. Modal passes a function that spawns the GPU worker instead, and
+    `cancel(handle)` to stop it. `sync_in`/`sync_out` let a shared volume reload before reads
+    and commit after writes.
+
+    Deleting a job leaves a tombstone in `<root>/.deleted/`, stops the work (`cancel`, and
+    the step's `cancelled()` turns true), and removes its folder. If a step still writes
+    after that, `execute` removes the folder again when the step returns. Jobs older than
+    `ttl_s` are swept away on every create and delete.
     """
 
     def __init__(
         self,
         root: Path,
         steps: Mapping[str, WorkerStep],
-        launch: Callable[[str], None] | None = None,
+        launch: Callable[[str], str | None] | None = None,
         max_input_bytes: int = 20 * 1024**3,
         sync_in: Callable[[], None] = lambda: None,
         sync_out: Callable[[], None] = lambda: None,
+        cancel: Callable[[str], None] = lambda handle: None,
+        ttl_s: float = JOB_TTL_S,
+        clock: Callable[[], float] = time.time,
     ) -> None:
         self.root = root
         self.steps = dict(steps)
-        self.launch = launch or (
-            lambda job_id: threading.Thread(target=self.execute, args=(job_id,), daemon=True).start()
-        )
+        self.launch = launch or self._thread_launch
         self.max_input_bytes = max_input_bytes
         self.sync_in = sync_in
         self.sync_out = sync_out
+        self.cancel = cancel
+        self.ttl_s = ttl_s
+        self.clock = clock
         self._lock = threading.Lock()
-        root.mkdir(parents=True, exist_ok=True)
+        (root / TOMBSTONES).mkdir(parents=True, exist_ok=True)
+
+    def _thread_launch(self, job_id: str) -> None:
+        threading.Thread(target=self.execute, args=(job_id,), daemon=True).start()
 
     # -- state ----------------------------------------------------------------------------
 
@@ -89,6 +107,9 @@ class JobStore:
         tmp = path.with_name("job.json.tmp")
         tmp.write_text(json.dumps(data))
         os.replace(tmp, path)
+
+    def deleted(self, job_id: str) -> bool:
+        return valid_job_id(job_id) and (self.root / TOMBSTONES / job_id).exists()
 
     def _update(self, job_id: str, **changes: Any) -> dict[str, Any]:
         with self._lock:
@@ -126,6 +147,7 @@ class JobStore:
             expected[name] = {"sha256": digest.lower(), "size": size}
         if total > self.max_input_bytes:
             raise ProtocolError(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "inputs too large")
+        self.sweep()
         job_id = uuid.uuid4().hex
         (self.root / job_id / "work").mkdir(parents=True)
         self._write(
@@ -187,21 +209,37 @@ class JobStore:
             job["status"] = "queued"
             self._write(job_id, job)
         self.sync_out()
-        self.launch(job_id)
+        handle = self.launch(job_id)
+        if handle is not None:
+            self._update(job_id, handle=handle)
+            self.sync_out()
 
     def execute(self, job_id: str) -> None:
         """Run a queued job to completion. Called by the launcher, in whatever process has the GPU."""
         self.sync_in()
-        job = self._update(job_id, status="running")
+        if self.deleted(job_id):
+            return
+        try:
+            job = self._update(job_id, status="running")
+        except ProtocolError:
+            return  # deleted before it started
         self.sync_out()
         work = self._dir(job_id) / "work"
         try:
-            self.steps[job["step"]](job["params"], work)
+            self.steps[job["step"]](job["params"], work, lambda: self.deleted(job_id))
             if not all((work / o).is_file() for o in job["outputs"]):
                 raise MissingOutputs
-            self._update(job_id, status="done")
+            result: dict[str, Any] = {"status": "done"}
         except Exception as exc:  # reported to the client by type only, never raised into the server
-            self._update(job_id, status="failed", error=type(exc).__name__)
+            result = {"status": "failed", "error": type(exc).__name__}
+        if self.deleted(job_id):
+            # Deleted while running: whatever the step wrote since goes too.
+            shutil.rmtree(self._dir(job_id), ignore_errors=True)
+        else:
+            try:
+                self._update(job_id, **result)
+            except ProtocolError:
+                pass  # swept away meanwhile
         self.sync_out()
 
     def status(self, job_id: str) -> dict[str, Any]:
@@ -227,8 +265,43 @@ class JobStore:
         return path
 
     def delete(self, job_id: str) -> None:
-        shutil.rmtree(self._dir(job_id), ignore_errors=True)
+        """Stop the job if it is running and remove everything it holds."""
+        folder = self._dir(job_id)
+        self.sync_in()
+        (self.root / TOMBSTONES / job_id).touch()
+        try:
+            job = self._read(job_id)
+        except ProtocolError:
+            job = {}
+        if job.get("status") in ("queued", "running") and job.get("handle"):
+            try:
+                self.cancel(job["handle"])
+            except Exception:
+                pass  # best effort; the tombstone and the sweep still apply
+        shutil.rmtree(folder, ignore_errors=True)
+        self.sweep()
         self.sync_out()
+
+    def sweep(self) -> None:
+        """Remove jobs and tombstones older than the TTL."""
+        cutoff = self.clock() - self.ttl_s
+        for entry in self.root.iterdir():
+            if entry.name == TOMBSTONES:
+                for stone in entry.iterdir():
+                    if _mtime(stone) < cutoff:
+                        stone.unlink(missing_ok=True)
+            elif valid_job_id(entry.name) and _mtime(entry / "job.json", entry) < cutoff:
+                shutil.rmtree(entry, ignore_errors=True)
+
+
+def _mtime(path: Path, fallback: Path | None = None) -> float:
+    for p in (path, fallback):
+        if p is not None:
+            try:
+                return p.stat().st_mtime
+            except FileNotFoundError:
+                continue
+    return float("inf")
 
 
 # -- standard-library HTTP front ------------------------------------------------------------

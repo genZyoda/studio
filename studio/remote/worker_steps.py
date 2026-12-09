@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -50,6 +50,13 @@ ALLOWED_OPTIONS = frozenset(
 )
 
 
+POLL_S = 2.0
+
+
+class Cancelled(Exception):
+    """The client deleted the job while it ran."""
+
+
 class JobSpecError(ValueError):
     pass
 
@@ -80,7 +87,9 @@ def lp_spec(params: Mapping[str, Any], work_dir: Path) -> dict[str, Any]:
     return {"source": str(work_dir / source), "options": clean, "jobs": out_jobs}
 
 
-def liveportrait(params: Mapping[str, Any], work_dir: Path) -> None:
+def liveportrait(
+    params: Mapping[str, Any], work_dir: Path, cancelled: Callable[[], bool] = lambda: False
+) -> None:
     t = config.tools()
     if not (t.liveportrait_dir and t.liveportrait_python):
         raise RuntimeError(
@@ -89,14 +98,27 @@ def liveportrait(params: Mapping[str, Any], work_dir: Path) -> None:
     spec = work_dir / "lp-jobs.json"
     spec.write_text(json.dumps(lp_spec(params, work_dir)))
     with open(work_dir / "lp.log", "ab") as log:
-        subprocess.run(
+        proc = subprocess.Popen(
             [t.liveportrait_python, str(LP_WORKER), str(spec)],
             cwd=t.liveportrait_dir,
             stdout=log,
             stderr=subprocess.STDOUT,
             env={**os.environ, "PYTHONUNBUFFERED": "1"},
-            check=True,
         )
+        try:
+            while True:
+                try:
+                    code = proc.wait(timeout=POLL_S)
+                    break
+                except subprocess.TimeoutExpired:
+                    if cancelled():
+                        raise Cancelled from None
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+    if code != 0:
+        raise subprocess.CalledProcessError(code, "lp_worker")
 
 
 def worker_steps() -> dict[str, WorkerStep]:

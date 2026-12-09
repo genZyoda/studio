@@ -9,9 +9,13 @@ What it sets up, when deployed with `modal deploy studio/remote/modal_app.py`:
   scales to zero between videos.
 - `run_job`: the GPU function (an L4 by default) that runs one job's step and exits. It is
   billed per second, only while it runs.
-- Two volumes: `studio-jobs` holds the jobs while they run (each deleted at the end of its
-  step); `studio-weights` holds the model weights, so a cold start doesn't download them.
+- Two volumes: `studio-jobs` holds the jobs while they run (each deleted when the client
+  deletes it, and swept after a day whatever happens); `studio-weights` holds LivePortrait's
+  weights, so a cold start doesn't download them. Fill it once with
+  `modal run studio/remote/modal_app.py::fetch_weights`.
 - One secret, `studio-remote`, with `STUDIO_REMOTE_TOKEN`: the bearer token the Mac uses.
+- `STUDIO_LIVEPORTRAIT_COMMIT` must be set to a LivePortrait commit when deploying, so the
+  image is reproducible.
 
 Then, on the Mac, store the endpoint URL and the token in the Keychain (items
 `studio-remote-url` and `studio-remote-token`) and run `studio make --runner remote`.
@@ -28,8 +32,10 @@ GPU = os.environ.get("STUDIO_MODAL_GPU", "L4")
 JOBS = Path("/jobs")
 WEIGHTS = Path("/weights")
 LIVEPORTRAIT = Path("/opt/LivePortrait")
-# Pinned so a deploy is reproducible; bump deliberately.
-LIVEPORTRAIT_COMMIT = os.environ.get("STUDIO_LIVEPORTRAIT_COMMIT", "main")
+# A deploy must name the LivePortrait commit it builds, so the image is reproducible.
+LIVEPORTRAIT_COMMIT = os.environ.get("STUDIO_LIVEPORTRAIT_COMMIT", "")
+if not LIVEPORTRAIT_COMMIT:
+    raise SystemExit("set STUDIO_LIVEPORTRAIT_COMMIT to the LivePortrait commit to deploy")
 
 app = modal.App("studio-remote")
 jobs_volume = modal.Volume.from_name("studio-jobs", create_if_missing=True)
@@ -48,16 +54,11 @@ gpu_image = (
     .run_commands(
         f"git clone https://github.com/KwaiVGI/LivePortrait {LIVEPORTRAIT}",
         f"cd {LIVEPORTRAIT} && git checkout {LIVEPORTRAIT_COMMIT}",
-        f"pip install -r {LIVEPORTRAIT}/requirements.txt",
+        f"pip install -r {LIVEPORTRAIT}/requirements.txt 'huggingface_hub[cli]'",
+        # LivePortrait reads its weights from pretrained_weights/ in its own folder.
+        f"ln -s {WEIGHTS} {LIVEPORTRAIT}/pretrained_weights",
     )
-    .env(
-        {
-            "STUDIO_LIVEPORTRAIT_DIR": str(LIVEPORTRAIT),
-            "STUDIO_LIVEPORTRAIT_PYTHON": "python",
-            "STUDIO_WEIGHTS_DIR": str(WEIGHTS),
-            "STUDIO_ON_WORKER": "1",
-        }
-    )
+    .env({"STUDIO_LIVEPORTRAIT_DIR": str(LIVEPORTRAIT), "STUDIO_LIVEPORTRAIT_PYTHON": "python"})
     .add_local_python_source("studio")
 )
 
@@ -72,7 +73,21 @@ def _store(launch=None):
         launch=launch,
         sync_in=jobs_volume.reload,
         sync_out=jobs_volume.commit,
+        cancel=lambda handle: modal.FunctionCall.from_id(handle).cancel(),
     )
+
+
+@app.function(image=gpu_image, volumes={WEIGHTS: weights_volume}, timeout=3600)
+def fetch_weights() -> None:
+    """Download LivePortrait's weights into the weights volume, once (LivePortrait's README)."""
+    import subprocess
+
+    subprocess.run(
+        ["huggingface-cli", "download", "KwaiVGI/LivePortrait", "--local-dir", str(WEIGHTS)]
+        + ["--exclude", "*.git*", "README.md", "docs"],
+        check=True,
+    )
+    weights_volume.commit()
 
 
 @app.function(
@@ -98,7 +113,7 @@ def api():
     from studio.remote.server import MAX_JSON_BYTES, ProtocolError
 
     token = os.environ["STUDIO_REMOTE_TOKEN"]
-    store = _store(launch=lambda job_id: run_job.spawn(job_id))
+    store = _store(launch=lambda job_id: run_job.spawn(job_id).object_id)
     web = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
     @web.middleware("http")
@@ -125,9 +140,18 @@ def api():
 
     @web.put(API_PREFIX + "/{job_id}/inputs/{rel:path}")
     async def put_input(job_id: str, rel: str, request: Request):
-        length = int(request.headers.get("content-length", "-1"))
+        try:
+            length = int(request.headers.get("content-length", ""))
+        except ValueError:
+            raise HTTPException(411, "Content-Length required") from None
+        if not 0 <= length <= store.max_input_bytes:
+            raise HTTPException(413)
         with tempfile.TemporaryFile() as staged:
+            written = 0
             async for chunk in request.stream():
+                written += len(chunk)
+                if written > length:
+                    raise HTTPException(400, "upload larger than announced")
                 staged.write(chunk)
             staged.seek(0)
             chunks = iter(lambda: staged.read(CHUNK), b"")

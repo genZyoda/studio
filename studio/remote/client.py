@@ -12,7 +12,7 @@ import os
 import subprocess
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -46,7 +46,7 @@ def _keychain(service: str) -> str | None:
 @dataclass(frozen=True)
 class RemoteConfig:
     url: str
-    token: str
+    token: str = field(repr=False)
     poll_interval_s: float = 2.0
     poll_max_interval_s: float = 30.0
     timeout_s: float = 6 * 3600.0
@@ -165,7 +165,7 @@ class RemoteRunner:
         try:
             self._json("DELETE", f"/{job_id}")
         except RemoteError:
-            pass  # best effort; the server's own retention rule is the backstop
+            pass  # best effort; the server sweeps jobs older than a day (server.JOB_TTL_S)
 
     def _upload(self, job_id: str, rel: str, path: Path) -> None:
         size = path.stat().st_size

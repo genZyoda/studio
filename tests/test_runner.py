@@ -4,7 +4,7 @@ over real HTTP to the reference server, whose 'LivePortrait' is a fake. Syntheti
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +18,9 @@ from studio.remote.worker_steps import JobSpecError, lp_spec
 TOKEN = "test-token-not-a-secret"
 
 
-def fake_liveportrait(params: Mapping[str, Any], work: Path) -> None:
+def fake_liveportrait(
+    params: Mapping[str, Any], work: Path, cancelled: Callable[[], bool] = lambda: False
+) -> None:
     """What the worker would do, minus the model: one 'animated' chunk per driving clip."""
     spec = lp_spec(params, work)
     image = Path(spec["source"]).read_bytes()
@@ -59,7 +61,7 @@ def test_liveportrait_runs_remotely_and_the_chunks_land_where_the_mascot_step_ex
     runner.liveportrait_remote(spec, client)
     for i, job in enumerate(spec["jobs"]):
         assert Path(job["output"]).read_bytes() == f"ANIMATED:PNG:drive-{i}".encode()
-    assert list(server_root.iterdir()) == []  # nothing left on the worker
+    assert [p.name for p in server_root.iterdir() if p.name != ".deleted"] == []  # nothing left on the worker
 
 
 def test_finished_chunks_are_not_sent_again(worker, tmp_path):
