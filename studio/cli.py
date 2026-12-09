@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 from . import config, heavy, steps
+from .lipsync import MODES
 from .steps.prep import describe_cap, describe_files, init_work, slug
 from .steps.timeline_step import default_plan
 from .workdir import Work, read_json, write_json
@@ -30,7 +31,7 @@ def _work_for(target: str, name: str | None, mic: str | None = None, camera: str
     raise SystemExit(f"{target}: not a Cap recording folder or a studio work folder")
 
 
-def _ensure_plan(w: Work, plan_file: str | None, mascot: str | None) -> None:
+def _ensure_plan(w: Work, plan_file: str | None, mascot: str | None, mode: str | None = None) -> None:
     dest = w / "plan" / "edit.json"
     if plan_file:
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -38,10 +39,12 @@ def _ensure_plan(w: Work, plan_file: str | None, mascot: str | None) -> None:
     if not dest.exists():
         write_json(dest, default_plan(w.source["duration"]))
         print(f"[studio] wrote a default plan (whole recording, tightened): {dest}", file=sys.stderr)
-    if mascot:
+    want = {k: v for k, v in (("name", mascot), ("mode", mode)) if v}
+    if want:
         plan = read_json(dest)
-        if (plan.get("mascot") or {}).get("name") != mascot:
-            plan.setdefault("mascot", {})["name"] = mascot
+        cur = plan.get("mascot") or {}
+        if any(cur.get(k) != v for k, v in want.items()):
+            plan["mascot"] = {**cur, **want}
             write_json(dest, plan)
 
 
@@ -57,13 +60,13 @@ def cmd_init(a) -> None:
         init_work(w, src)
     else:
         w = _work_for(a.target, a.name, a.mic, a.camera)
-    _ensure_plan(w, a.plan, a.mascot)
+    _ensure_plan(w, a.plan, a.mascot, a.mascot_mode)
     print(w.path)
 
 
 def cmd_make(a) -> None:
     w = _work_for(a.target, a.name, a.mic, a.camera)
-    _ensure_plan(w, a.plan, a.mascot)
+    _ensure_plan(w, a.plan, a.mascot, a.mascot_mode)
     order = steps.ORDER
     if a.only:
         order = [s for s in order if s in a.only.split(",")]
@@ -171,6 +174,9 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--name", help="work folder name (default: from the recording)")
     s.add_argument("--plan", help="editorial plan JSON to use (copied to plan/edit.json)")
     s.add_argument("--mascot", help="mascot name (a folder under the mascots folder)")
+    s.add_argument(
+        "--mascot-mode", choices=MODES, help="lipsync (default: mouth shapes from the audio) or liveportrait"
+    )
     s.add_argument("--mic", help="use this file's audio instead of the recording's mic track")
     s.add_argument("--camera", help="use this camera video instead of the recording's camera track")
     s.add_argument("--until", choices=steps.ORDER, help="stop after this step")
@@ -186,6 +192,7 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--name")
     s.add_argument("--plan")
     s.add_argument("--mascot")
+    s.add_argument("--mascot-mode", choices=MODES)
     s.set_defaults(fn=cmd_init)
 
     s = sub.add_parser("step", help="run one step on a work folder")

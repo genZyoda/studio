@@ -29,7 +29,7 @@ class Step:
     outputs: Callable[[Work], list[Path]]
     params: Callable[[Work], object] = lambda w: None
     heavy: bool = False
-    need_gb: float = 1.0  # memory the step needs on top of the reserve
+    need_gb: float | Callable[[Work], float] = 1.0  # memory the step needs on top of the reserve
     optional_inputs: Callable[[Work], list[Path]] = field(default=lambda w: [])
     enabled: Callable[[Work], bool] = lambda w: True
     # Drops the step's own resume caches; `--force` calls it so a forced step starts from scratch.
@@ -38,6 +38,10 @@ class Step:
 
 REGISTRY: dict[str, Step] = {}
 _LOADED = False
+
+
+def need_gb(step: Step, work: Work) -> float:
+    return step.need_gb(work) if callable(step.need_gb) else step.need_gb
 
 
 def register(step: Step) -> Step:
@@ -120,7 +124,7 @@ def run_step(work: Work, name: str, force: bool = False, wait: bool = True) -> d
     t0 = time.monotonic()
     print(f"[studio] {name}: {step.summary}", file=sys.stderr, flush=True)
     if step.heavy:
-        with heavy.heavy_slot(name, step.need_gb, wait=wait):
+        with heavy.heavy_slot(name, need_gb(step, work), wait=wait):
             t0 = time.monotonic()  # time the work, not the wait
             step.run(work)
     else:

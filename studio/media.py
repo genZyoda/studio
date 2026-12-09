@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import subprocess
 from pathlib import Path
@@ -44,6 +45,19 @@ def video_info(path: Path) -> dict:
 def ff(*args: str) -> list[str]:
     """An ffmpeg command line with quiet, non-interactive defaults."""
     return [config.tools().ffmpeg, "-hide_banner", "-nostdin", "-y", "-v", "error", *args]
+
+
+@functools.cache
+def aac_encoder() -> str:
+    """Apple's AAC encoder (AudioToolbox) when this ffmpeg has it, else ffmpeg's own. ffmpeg's
+    own spins forever on some inputs (seen at 192k on steady tones in ffmpeg 9.1)."""
+    try:
+        out = subprocess.run(
+            [config.tools().ffmpeg, "-hide_banner", "-encoders"], capture_output=True, text=True, timeout=30
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return "aac"
+    return "aac_at" if " aac_at " in out else "aac"
 
 
 def esc_filter_path(p: Path | str) -> str:

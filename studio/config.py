@@ -42,6 +42,7 @@ class Tools:
     whisper_python: str | None
     liveportrait_dir: Path | None
     liveportrait_python: str | None
+    rhubarb: str | None
 
 
 def tools() -> Tools:
@@ -64,6 +65,9 @@ def tools() -> Tools:
         liveportrait_dir=lp_dir if lp_dir.exists() else None,
         liveportrait_python=_first_existing(
             os.environ.get("STUDIO_LIVEPORTRAIT_PYTHON"), lp_dir / ".venv" / "bin" / "python"
+        ),
+        rhubarb=_first_existing(
+            os.environ.get("STUDIO_RHUBARB"), HOME / "tools" / "rhubarb" / "rhubarb", "rhubarb"
         ),
     )
 

@@ -1,5 +1,11 @@
-"""mascot: animate a mascot image with the speaker's own face (LivePortrait), only for the seconds
-it is on screen, and lay it out as one track timed to the finished video.
+"""mascot: a talking mascot for the seconds it is on screen, laid out as one track timed to the
+finished video. Two modes (`--mascot-mode` or plan.mascot.mode):
+
+  lipsync       (default) audio-driven 2D lip-sync: mouth cues from the program audio (Rhubarb Lip
+                Sync), one drawn mouth per frame and a small loudness-driven head bob. Minutes of
+                CPU for a whole video, no camera needed. See steps/lipsync.py.
+  liveportrait  the speaker's own face drives the mascot (LivePortrait). Much richer motion, but
+                minutes of GPU per ten seconds of video, and it needs the camera track.
 
 Mascots live in folders under config.mascots_dir() (`--mascot <name>` or plan.mascot.name):
 
@@ -7,8 +13,9 @@ Mascots live in folders under config.mascots_dir() (`--mascot <name>` or plan.ma
                                   "liveportrait": {...LivePortrait options...}}
   <mascots>/<name>/open.png      the mascot with its mouth OPEN (LivePortrait closes it to
                                  match the speaker; a closed-mouth source can't open)
+  <mascots>/<name>/mouths/       lipsync's mouth drawings, made once from these and reused
 
-How memory stays low:
+How memory stays low (liveportrait):
 - the camera is cut to the kept seconds first, at 15 fps and 360 px high;
 - that is split into short chunks (20 s by default), named by their content, so a changed cut
   only re-animates the chunks that changed;
@@ -24,14 +31,24 @@ import os
 from pathlib import Path
 
 from .. import config, heavy, media
+from ..lipsync import MODES
 from ..media import cfr_chain as _cfr_chain
 from ..media import seek_args as _seek_args
 from ..timeline import QUANTUM, segments
 from ..workdir import Work, file_fingerprint, read_json, write_json
 from . import Step, register
+from .lipsync import run_lipsync
 
 LP_WORKER = Path(__file__).resolve().parent.parent / "lp_worker.py"
 DEFAULTS = {"fps": 15, "size": 512, "chunk_seconds": 20, "driving_height": 360}
+LIPSYNC_DEFAULTS = {
+    "fps": 30,
+    "size": 512,
+    "bob_px": 8,  # head lift at full voice, in track pixels (0 turns the bob off)
+    "cue_seconds": 60,  # Rhubarb reads the audio in pieces of at most this long...
+    "cue_jobs": 6,  # ...this many at a time
+    "recognizer": "pocketSphinx",  # English; "phonetic" for other languages
+}
 LP_DEFAULTS = {
     "flag_crop_driving_video": True,
     "flag_normalize_lip": True,
@@ -48,6 +65,20 @@ def mascot_name(w: Work) -> str | None:
     return env or (w.plan.get("mascot") or {}).get("name")
 
 
+def mascot_mode(w: Work) -> str:
+    mode = os.environ.get("STUDIO_MASCOT_MODE") or (w.plan.get("mascot") or {}).get("mode") or "lipsync"
+    if mode not in MODES:
+        raise SystemExit(f"mascot mode {mode!r}: choose one of {', '.join(MODES)}")
+    return mode
+
+
+def mascot_enabled(w: Work) -> bool:
+    """A mascot is named, and its mode can run here (liveportrait needs the camera track)."""
+    if not mascot_name(w):
+        return False
+    return mascot_mode(w) == "lipsync" or bool(w.source.get("camera"))
+
+
 def mascot_spec(name: str) -> tuple[Path, dict]:
     d = config.mascots_dir() / name
     f = d / "mascot.json"
@@ -58,15 +89,32 @@ def mascot_spec(name: str) -> tuple[Path, dict]:
 
 
 def _settings(w: Work) -> dict:
-    s = {**DEFAULTS, **{k: v for k, v in (w.plan.get("mascot") or {}).items() if k in DEFAULTS}}
+    mode = mascot_mode(w)
+    base = LIPSYNC_DEFAULTS if mode == "lipsync" else DEFAULTS
+    s = {**base, **{k: v for k, v in (w.plan.get("mascot") or {}).items() if k in base}}
     name = mascot_name(w)
     d, spec = mascot_spec(name)
+    if mode == "lipsync":
+        image = d / spec["image"]
+        still = d / spec.get("still", spec["image"])
+        own = [d / f for f in (spec.get("mouths") or {}).values()]
+        return {
+            **s,
+            "mode": mode,
+            "name": name,
+            "dir": str(d),
+            "spec": spec,
+            "image": str(image),
+            "still": str(still),
+            "own_mouths": [str(p) for p in own],
+        }
     lp = {**LP_DEFAULTS, **spec.get("liveportrait", {}), "source_max_dim": s["size"]}
     image = d / spec["image"]
     still = d / spec.get("still", spec["image"])
     cam = w.source.get("camera")
     return {
         **s,
+        "mode": mode,
         "name": name,
         "image": str(image),
         "still": str(still),
@@ -217,6 +265,20 @@ def _normalize(src: Path, out: Path, n: int, st: dict, w: Work, still: bool = Fa
 
 
 def _run(w: Work) -> None:
+    st = _settings(w)
+    tl = read_json(w / "cut" / "timeline.json")
+    if st["mode"] == "lipsync":
+        info = run_lipsync(w, st, tl, _enabled_parts(w))
+        write_json(
+            w / "mascot" / "track.json",
+            {"mode": "lipsync", "fps": st["fps"], "size": st["size"], "duration": tl["duration"],
+             "mascot": st["name"], **info},
+        )  # fmt: skip
+        return
+    _run_liveportrait(w, st, tl)
+
+
+def _run_liveportrait(w: Work, st: dict, tl: dict) -> None:
     t = config.tools()
     if not (t.liveportrait_dir and t.liveportrait_python):
         raise SystemExit(
@@ -224,8 +286,6 @@ def _run(w: Work) -> None:
         )
     if not w.source.get("camera"):
         raise SystemExit("mascot: this recording has no camera track to drive the mascot")
-    st = _settings(w)
-    tl = read_json(w / "cut" / "timeline.json")
     chunks = plan_chunks(tl, st["chunk_seconds"], _enabled_parts(w))
     mdir = w / "mascot"
     for sub in ("driving", "chunks", "pieces"):
@@ -295,32 +355,57 @@ def _run(w: Work) -> None:
     part.replace(track)
     write_json(
         mdir / "track.json",
-        {"fps": fps, "size": st["size"], "duration": total, "chunks": len(chunks), "mascot": st["name"]},
+        {
+            "mode": "liveportrait",
+            "fps": fps,
+            "size": st["size"],
+            "duration": total,
+            "chunks": len(chunks),
+            "mascot": st["name"],
+        },
     )
 
 
 def _inputs(w: Work) -> list[Path]:
     st = _settings(w)
+    if st["mode"] == "lipsync":
+        return [
+            w / "cut" / "timeline.json",
+            w / "audio" / "program.wav",
+            w / "transcript" / "words.json",
+            Path(st["image"]),
+            Path(st["still"]),
+            *(Path(p) for p in st["own_mouths"]),
+        ]
     return [w / "cut" / "timeline.json", Path(w.source["camera"] or ""), Path(st["image"]), Path(st["still"])]
 
 
 def _params(w: Work) -> dict:
     st = _settings(w)
-    return {k: st[k] for k in ("fps", "size", "chunk_seconds", "driving_height", "liveportrait", "name")} | {
-        "parts": sorted(_enabled_parts(w) or [])
-    }
+    parts = {"parts": sorted(_enabled_parts(w) or [])}
+    if st["mode"] == "lipsync":
+        keys = ("mode", "name", *LIPSYNC_DEFAULTS)
+        return (
+            {k: st[k] for k in keys}
+            | parts
+            | {"mouths": st["spec"].get("mouths"), "mouth_poses": st["spec"].get("mouth_poses")}
+        )
+    return {
+        k: st[k] for k in ("fps", "size", "chunk_seconds", "driving_height", "liveportrait", "name")
+    } | parts
 
 
 register(
     Step(
         name="mascot",
-        summary="animate the mascot with LivePortrait for the seconds it is on screen",
+        summary="make the mascot talk (lip-sync from the audio, or LivePortrait) for the seconds it is on screen",
         run=_run,
         inputs=_inputs,
         outputs=lambda w: [w / "mascot" / "track.mp4"],
         params=_params,
         heavy=True,
-        need_gb=6.0,
-        enabled=lambda w: bool(mascot_name(w)) and bool(w.source.get("camera")),
+        # lipsync: Rhubarb pieces side by side, or LivePortrait once to make a new mouth set
+        need_gb=lambda w: 3.0 if mascot_mode(w) == "lipsync" else 6.0,
+        enabled=mascot_enabled,
     )
 )
