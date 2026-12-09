@@ -329,16 +329,19 @@ def run_many(
             if not done:
                 time.sleep(0.05)
                 continue
-            for proc in done:
+            failed = None
+            for proc in done:  # keep every success first, then report a failure
                 i, cmd, log, t0, err = running.pop(proc)
                 err.close()
                 tail = _tail(log, 4000)
                 rss = _grab(tail, "rss")
                 USAGE.add(Path(str(cmd[0])).name, _grab(tail, "footprint") or rss, rss, time.monotonic() - t0)
                 if proc.returncode != 0:
-                    raise SystemExit(f"{Path(str(cmd[0])).name} failed (exit {proc.returncode}); see {log}")
-                if on_done:
+                    failed = failed or f"{Path(str(cmd[0])).name} failed (exit {proc.returncode}); see {log}"
+                elif on_done:
                     on_done(i)
+            if failed:
+                raise SystemExit(failed)
     except BaseException:
         for proc, (_, _, _, _, err) in running.items():
             kill_group(proc)

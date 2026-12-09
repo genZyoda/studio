@@ -58,9 +58,14 @@ finished steps are skipped, and only what depends on a change runs again.
     closed-mouth image, so every drawing is the same art; they're kept in the mascot's
     `mouths/` folder. To use your own drawings instead, list them in `mascot.json` as
     `"mouths": {"X": ..., "B": ..., "C": ..., "D": ..., "E": ..., "F": ...}` (X closed, B
-    slightly open with teeth, C open, D wide, E rounded, F puckered).
+    slightly open with teeth, C open, D wide, E rounded, F puckered; opaque images with the
+    same framing).
   - `liveportrait`: the speaker's own face drives the mascot. Richer motion, but minutes of
     GPU per ten seconds of video, and it needs the camera track.
+
+  Work folders made before lip-sync existed switch to it on their next `make` (it then needs
+  Rhubarb, and LivePortrait once for the mascot's mouth set); add `"mode": "liveportrait"` to
+  `plan.mascot` to keep the old behaviour.
 
   Either way, use an image with the mouth **open** (LivePortrait can close a mouth but not open
   one) and, ideally, the same art with it closed as the still.

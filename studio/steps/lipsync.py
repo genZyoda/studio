@@ -165,9 +165,10 @@ def cues_for(w: Work, st: dict, tl: dict, parts: set[str] | None) -> list[tuple[
     pieces = lipsync.split_spans(spans, gaps, st["cue_seconds"])
     cdir = w / "mascot" / "cues"
     cdir.mkdir(parents=True, exist_ok=True)
-    # Only finished cues (<hash>.json) are kept between runs; anything else is a stopped run's.
+    # Only finished cues (<hash>.json) are kept between runs, and the logs of pieces that failed
+    # (an error message points at them); anything else is a stopped run's.
     for p in cdir.iterdir():
-        if p.suffix != ".json" or p.name.endswith(".part.json"):
+        if p.suffix not in (".json", ".log") or p.name.endswith(".part.json"):
             p.unlink()
     program = w / "audio" / "program.wav"
     found: list[tuple[float, float, Path]] = []
