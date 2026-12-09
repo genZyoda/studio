@@ -41,6 +41,8 @@ HEAVY_PATTERNS = (
     "auto-editor",
     "ffmpeg",
     "tesseract",
+    "rhubarb",
+    "lp_poses",
 )
 EXECUTABLES = {
     "ffmpeg",
@@ -296,16 +298,21 @@ def run(
         raise SystemExit(f"{Path(str(cmd[0])).name} failed (exit {proc.returncode}); see {log}")
 
 
-def run_many(jobs: Sequence[tuple[Sequence[str], Path]], parallel: int) -> None:
+def run_many(
+    jobs: Sequence[tuple[Sequence[str], Path]],
+    parallel: int,
+    on_done: Callable[[int], None] | None = None,
+) -> None:
     """Run small single-threaded tools side by side, at most `parallel` at once, each under
-    /usr/bin/time -l with its own log. If one fails, or the step is stopped, every one still
+    /usr/bin/time -l with its own log; on_done(i) runs as soon as job i succeeds, so its work is
+    kept even if a later one fails. If one fails, or the step is stopped, every one still
     running is stopped too (each has its own process group)."""
-    pending = list(jobs)
-    running: dict[subprocess.Popen, tuple[Sequence[str], Path, float, IO]] = {}
+    pending = list(enumerate(jobs))
+    running: dict[subprocess.Popen, tuple[int, Sequence[str], Path, float, IO]] = {}
     try:
         while pending or running:
             while pending and len(running) < max(1, parallel):
-                cmd, log = pending.pop(0)
+                i, (cmd, log) = pending.pop(0)
                 log.parent.mkdir(parents=True, exist_ok=True)
                 err = open(log, "a")
                 err.write(f"\n$ {' '.join(str(c) for c in cmd)}\n")
@@ -317,21 +324,23 @@ def run_many(jobs: Sequence[tuple[Sequence[str], Path]], parallel: int) -> None:
                     stdin=subprocess.DEVNULL,
                     start_new_session=True,
                 )
-                running[proc] = (cmd, log, time.monotonic(), err)
+                running[proc] = (i, cmd, log, time.monotonic(), err)
             done = [p for p in running if p.poll() is not None]
             if not done:
                 time.sleep(0.05)
                 continue
             for proc in done:
-                cmd, log, t0, err = running.pop(proc)
+                i, cmd, log, t0, err = running.pop(proc)
                 err.close()
                 tail = _tail(log, 4000)
                 rss = _grab(tail, "rss")
                 USAGE.add(Path(str(cmd[0])).name, _grab(tail, "footprint") or rss, rss, time.monotonic() - t0)
                 if proc.returncode != 0:
                     raise SystemExit(f"{Path(str(cmd[0])).name} failed (exit {proc.returncode}); see {log}")
+                if on_done:
+                    on_done(i)
     except BaseException:
-        for proc, (_, _, _, err) in running.items():
+        for proc, (_, _, _, _, err) in running.items():
             kill_group(proc)
             err.close()
         raise

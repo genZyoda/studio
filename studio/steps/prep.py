@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import sys
 from pathlib import Path
 
 from .. import heavy, media
@@ -37,7 +38,10 @@ def describe_cap(cap_dir: Path, mic: Path | None = None, camera: Path | None = N
     starts = {k: float(seg[k].get("start_time") or 0.0) for k in ("display", "camera", "mic") if seg.get(k)}
     if starts and max(starts.values()) - min(starts.values()) > 0.02:
         # Not handled yet: tracks are assumed to start together. Say so rather than drift quietly.
-        print(f"[studio] warning: Cap tracks start at different times {starts}; expect a sync offset")
+        print(
+            f"[studio] warning: Cap tracks start at different times {starts}; expect a sync offset",
+            file=sys.stderr,
+        )
     layout = {"x": "right", "y": "bottom", "size": 30.0, "rounding": 100.0}
     cfg_path = cap_dir / "project-config.json"
     if cfg_path.exists():

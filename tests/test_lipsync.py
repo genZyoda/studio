@@ -217,7 +217,8 @@ def test_lipsync_track_end_to_end(recording, studio_root, tmp_path, monkeypatch)
     assert {"red", "blue"} <= set(body)  # D and B from the cues
     # Cues are kept by content: a second run reads none again.
     cue_files = sorted(p.name for p in (w / "mascot" / "cues").glob("*.json"))
-    steps.run_step(w, "mascot", force=True)
+    (w / "mascot" / "track.mp4").unlink()  # the step must run again, but its cues are kept
+    steps.run_step(w, "mascot")
     assert sorted(p.name for p in (w / "mascot" / "cues").glob("*.json")) == cue_files
     assert not list((w / "mascot" / "cues").glob("*.wav"))
 
@@ -238,6 +239,11 @@ def test_run_many_stops_the_others_when_one_fails(tmp_path):
         f"import os,time; open({str(pid_file)!r},'w').write(str(os.getpid())); time.sleep(60)",
     ]
     failer = [sys.executable, "-c", "import time; time.sleep(1); raise SystemExit(3)"]
+    failer = [
+        sys.executable,
+        "-c",
+        f"import os,time\nwhile not os.path.exists({str(pid_file)!r}): time.sleep(0.05)\nraise SystemExit(3)",
+    ]
     t0 = time.monotonic()
     with pytest.raises(SystemExit, match="exit 3"):
         heavy.run_many([(sleeper, tmp_path / "a.log"), (failer, tmp_path / "b.log")], 2)
@@ -270,3 +276,22 @@ def test_a_new_mouth_set_needs_liveportrait_or_drawings(tmp_path, monkeypatch):
     assert set(lipsync_step.ensure_mouths(d, spec, tmp_path / "log.txt")) == set(lipsync.MOUTHS)
     with pytest.raises(SystemExit, match="missing"):
         lipsync_step.ensure_mouths(d, {"image": "open.png", "mouths": {"X": "a.png"}}, tmp_path / "log.txt")
+
+
+def test_run_many_keeps_each_success_as_it_finishes(tmp_path):
+    ok = [sys.executable, "-c", "pass"]
+    bad = [sys.executable, "-c", "import time; time.sleep(0.5); raise SystemExit(2)"]
+    kept = []
+    with pytest.raises(SystemExit):
+        heavy.run_many([(ok, tmp_path / "a.log"), (bad, tmp_path / "b.log")], 2, on_done=kept.append)
+    assert kept == [0]
+
+
+def test_odd_mascot_size_is_refused(tmp_path, monkeypatch):
+    mascots = tmp_path / "mascots"
+    (mascots / "m").mkdir(parents=True)
+    write_json(mascots / "m" / "mascot.json", {"image": "open.png"})
+    monkeypatch.setenv("STUDIO_MASCOTS", str(mascots))
+    w = _work(tmp_path, {"camera": None}, {"name": "m", "size": 301})
+    with pytest.raises(SystemExit, match="even"):
+        mascot_step._settings(w)

@@ -109,6 +109,10 @@ def studio_root(tmp_path, monkeypatch) -> Path:
     monkeypatch.setenv("STUDIO_LOCK", str(tmp_path / "heavy.lock"))
     monkeypatch.setenv("STUDIO_PRIVATE_TERMS", str(tmp_path / "no-terms.txt"))
     monkeypatch.setenv("STUDIO_RESERVE_GB", "0")
+    # Tests take their own lock; they must not wait on a real render running on the machine.
+    from studio import heavy
+
+    monkeypatch.setattr(heavy, "other_heavy_processes", lambda: [])
     return root
 
 

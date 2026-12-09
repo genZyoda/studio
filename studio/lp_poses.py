@@ -133,7 +133,7 @@ def mouth_mask(base, frames, threshold):
     hard = (diff > threshold).astype(np.uint8)
     n, labels, stats, _ = cv2.connectedComponentsWithStats(hard)
     if n < 2:
-        return np.zeros(base.shape[:2], np.float32)
+        raise SystemExit("lp_poses: no pose opened the mouth; is the mascot's image an open mouth?")
     biggest = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
     x, y, w, h = (int(v) for v in stats[biggest, :4])
     pad = max(w, h) // 4

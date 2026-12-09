@@ -107,6 +107,7 @@ def ensure_mouths(mdir: Path, spec: dict, log: Path) -> dict[str, Path]:
         },
         cwd=t.liveportrait_dir,
     )
+    (out / "mouths.json").unlink(missing_ok=True)  # a half-replaced set must never look complete
     for k, p in files.items():
         (part / f"{k}.png").replace(p)
     write_json(out / "mouths.json", want)  # last: the set counts only once every drawing is in
@@ -164,6 +165,10 @@ def cues_for(w: Work, st: dict, tl: dict, parts: set[str] | None) -> list[tuple[
     pieces = lipsync.split_spans(spans, gaps, st["cue_seconds"])
     cdir = w / "mascot" / "cues"
     cdir.mkdir(parents=True, exist_ok=True)
+    # Only finished cues (<hash>.json) are kept between runs; anything else is a stopped run's.
+    for p in cdir.iterdir():
+        if p.suffix != ".json" or p.name.endswith(".part.json"):
+            p.unlink()
     program = w / "audio" / "program.wav"
     found: list[tuple[float, float, Path]] = []
     todo: list[tuple[Path, Path, Path]] = []
@@ -176,7 +181,7 @@ def cues_for(w: Work, st: dict, tl: dict, parts: set[str] | None) -> list[tuple[
         )
         out = cdir / f"{hashlib.sha1(key.encode()).hexdigest()[:12]}.json"
         found.append((a, b, out))
-        if out.exists():
+        if out.exists() or any(o == out for _, _, o in todo):  # done, or the same piece twice
             tmp.unlink()
             continue
         wav, txt = out.with_suffix(".wav"), out.with_suffix(".txt")
@@ -204,11 +209,14 @@ def cues_for(w: Work, st: dict, tl: dict, parts: set[str] | None) -> list[tuple[
         if txt.read_text().strip():
             cmd += ["-d", str(txt)]  # the transcript: Rhubarb recognises far better knowing the words
         runs.append(([*cmd, "-o", str(out.with_suffix(".part.json")), str(wav)], out.with_suffix(".log")))
-    heavy.run_many(runs, st["cue_jobs"])
-    for wav, txt, out in todo:
+
+    def keep(i: int) -> None:  # each piece is kept the moment it's read, so a stop loses only those running
+        wav, txt, out = todo[i]
         out.with_suffix(".part.json").replace(out)
         for p in (wav, txt, out.with_suffix(".log")):
             p.unlink(missing_ok=True)
+
+    heavy.run_many(runs, st["cue_jobs"], on_done=keep)
     return [(a, b, lipsync.parse_cues(read_json(out))) for a, b, out in found]
 
 
@@ -242,7 +250,8 @@ def _mouth_frames(w: Work, mouths: dict[str, Path], size: int, bob: int) -> dict
         heavy.run(
             media.ff(
                 "-loop", "1", "-i", str(png),
-                "-vf", f"scale={big}:{big}:flags=lanczos,crop={size}:{size}:{bob // 2}:n,format=yuv420p",
+                "-vf", f"scale={big}:{big}:force_original_aspect_ratio=increase:flags=lanczos,crop={big}:{big},"
+                f"crop={size}:{size}:{bob // 2}:n,format=yuv420p",
                 "-frames:v", str(bob + 1), "-f", "rawvideo", str(raw),
             ),
             w.log("mascot"),

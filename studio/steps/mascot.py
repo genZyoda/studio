@@ -28,15 +28,18 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 from pathlib import Path
 
 from .. import config, heavy, media
+from .. import lipsync as lipsync_rules
 from ..lipsync import MODES
 from ..media import cfr_chain as _cfr_chain
 from ..media import seek_args as _seek_args
 from ..timeline import QUANTUM, segments
 from ..workdir import Work, file_fingerprint, read_json, write_json
 from . import Step, register
+from . import lipsync as lipsync_step
 from .lipsync import run_lipsync
 
 LP_WORKER = Path(__file__).resolve().parent.parent / "lp_worker.py"
@@ -92,6 +95,8 @@ def _settings(w: Work) -> dict:
     mode = mascot_mode(w)
     base = LIPSYNC_DEFAULTS if mode == "lipsync" else DEFAULTS
     s = {**base, **{k: v for k, v in (w.plan.get("mascot") or {}).items() if k in base}}
+    if int(s["size"]) % 2:
+        raise SystemExit(f"mascot size must be even (video frames are 4:2:0), got {s['size']}")
     name = mascot_name(w)
     d, spec = mascot_spec(name)
     if mode == "lipsync":
@@ -384,11 +389,15 @@ def _params(w: Work) -> dict:
     st = _settings(w)
     parts = {"parts": sorted(_enabled_parts(w) or [])}
     if st["mode"] == "lipsync":
-        keys = ("mode", "name", *LIPSYNC_DEFAULTS)
+        keys = ("mode", "name", *(k for k in LIPSYNC_DEFAULTS if k != "cue_jobs"))  # cue_jobs: speed only
         return (
             {k: st[k] for k in keys}
             | parts
-            | {"mouths": st["spec"].get("mouths"), "mouth_poses": st["spec"].get("mouth_poses")}
+            | {
+                "mouths": st["spec"].get("mouths"),
+                "mouth_poses": st["spec"].get("mouth_poses", lipsync_rules.MOUTH_POSES),
+                "versions": [lipsync_step.MOUTHS_VERSION, lipsync_step.CUES_VERSION],
+            }
         )
     return {
         k: st[k] for k in ("fps", "size", "chunk_seconds", "driving_height", "liveportrait", "name")
@@ -407,5 +416,8 @@ register(
         # lipsync: Rhubarb pieces side by side, or LivePortrait once to make a new mouth set
         need_gb=lambda w: 3.0 if mascot_mode(w) == "lipsync" else 6.0,
         enabled=mascot_enabled,
+        # --force: read the audio again too (the mascot's own mouth set stays; it is remade
+        # whenever its images or poses change)
+        clean=lambda w: shutil.rmtree(w / "mascot" / "cues", ignore_errors=True),
     )
 )
