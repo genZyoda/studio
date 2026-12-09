@@ -276,3 +276,44 @@ def test_a_vertical_camera_clip_renders_at_9x16(tmp_path, studio_root, monkeypat
     assert (v["width"], v["height"]) == (1080, 1920)
     assert abs(int(v["nb_read_frames"]) - 60) <= 1
     assert any(s["codec_type"] == "audio" for s in info["streams"])
+
+
+@pytest.mark.skipif(not FFMPEG, reason="needs ffmpeg")
+def test_thumbnails_draw_the_face_large_with_the_camera(tmp_path, studio_root, monkeypatch):
+    from studio.steps import thumbnails
+
+    monkeypatch.delenv("STUDIO_MASCOT", raising=False)
+
+    def ff(*args):
+        subprocess.run([FFMPEG, "-v", "error", "-y", *args], check=True)
+
+    ff("-f", "lavfi", "-i", "testsrc=s=320x240:r=30:d=12", "-pix_fmt", "yuv420p", str(tmp_path / "cam.mp4"))
+    w = _work(tmp_path)
+    program = [{"type": "source", "name": "a", "ranges": [[1, 7]]}]
+    plan = {"mascot": "none", "program": program, "thumbnails": [{"source_time": 3.0, "text": "Hi"}]}
+    write_json(w / "plan" / "edit.json", plan)
+    write_json(w / "cut" / "timeline.json", build_timeline(program, 12.0, [], None, Tighten(silence=False)))
+    (w / "out").mkdir(parents=True)
+    ff(
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=gray:s=1920x1080:r=30:d=6",
+        "-pix_fmt",
+        "yuv420p",
+        str(w / "out" / "video.mp4"),
+    )
+    assert thumbnails.big_face(w)
+    thumbnails._run(w)
+    thumbs = read_json(w / "thumbs" / "thumbnails.json")["thumbnails"]
+    assert thumbs[0]["face"] is True and thumbs[0]["program_time"] == 2.0
+    # The face's corner holds the camera's test pattern, not the master's flat gray.
+    px = subprocess.run(
+        [FFMPEG, "-v", "error", "-i", str(w / "thumbs" / "thumb01.jpg"), "-vf", "crop=200:200:960:420,scale=1:1",
+         "-f", "rawvideo", "-pix_fmt", "gray", "-"], capture_output=True, check=True,
+    ).stdout  # fmt: skip
+    gray = subprocess.run(
+        [FFMPEG, "-v", "error", "-i", str(w / "out" / "video.mp4"), "-frames:v", "1", "-vf", "crop=10:10:0:0,scale=1:1",
+         "-f", "rawvideo", "-pix_fmt", "gray", "-"], capture_output=True, check=True,
+    ).stdout  # fmt: skip
+    assert abs(px[0] - gray[0]) > 5

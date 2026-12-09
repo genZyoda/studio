@@ -49,7 +49,8 @@ finished steps are skipped, and only what depends on a change runs again.
   `--plan my-plan.json`. Without any plan you get the whole recording, tightened.
 - **No mascot**: `--no-mascot` (or `"mascot": "none"` in the plan) shows your own camera in the
   bubble instead, cut on the same frames as the screen. In vertical (9:16) clips your face sits
-  larger above the screen, clear of the screen and the captions.
+  larger above the screen, clear of the screen and the captions; thumbnails draw it large in the
+  corner with their text at the top.
 - **Your default presenter**: set it once in `~/.config/studio/config.toml` (`STUDIO_CONFIG`), on
   your machine only:
 
