@@ -23,7 +23,7 @@ import json
 import os
 from pathlib import Path
 
-from .. import config, heavy, media
+from .. import config, heavy, media, runner
 from ..media import cfr_chain as _cfr_chain
 from ..media import seek_args as _seek_args
 from ..timeline import QUANTUM, segments
@@ -218,7 +218,8 @@ def _normalize(src: Path, out: Path, n: int, st: dict, w: Work, still: bool = Fa
 
 def _run(w: Work) -> None:
     t = config.tools()
-    if not (t.liveportrait_dir and t.liveportrait_python):
+    remote = runner.selected() == "remote"
+    if not remote and not (t.liveportrait_dir and t.liveportrait_python):
         raise SystemExit(
             "mascot needs LivePortrait: set STUDIO_LIVEPORTRAIT_DIR and STUDIO_LIVEPORTRAIT_PYTHON"
         )
@@ -240,8 +241,13 @@ def _run(w: Work) -> None:
         _driving_clip(w, c, drv, st)
         jobs.append({"driving": str(drv), "output": str(mdir / "chunks" / f"{cid}.mp4")})
 
-    # 2. One LivePortrait process, model loaded once, chunks in sequence.
-    if any(not Path(j["output"]).exists() for j in jobs):
+    # 2. One LivePortrait process, model loaded once, chunks in sequence: here, or on the
+    #    remote worker with --runner remote (only the driving clips and the image go up).
+    if remote:
+        runner.liveportrait_remote(
+            {"source": st["image"], "options": st["liveportrait"], "jobs": jobs}, runner.remote_client()
+        )
+    elif any(not Path(j["output"]).exists() for j in jobs):
         spec = mdir / "lp-jobs.json"
         write_json(spec, {"source": st["image"], "options": st["liveportrait"], "jobs": jobs})
         env = {

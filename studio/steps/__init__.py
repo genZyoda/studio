@@ -16,7 +16,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .. import heavy
+from .. import heavy, runner
 from ..workdir import Work, fingerprint, write_json
 
 
@@ -119,7 +119,7 @@ def run_step(work: Work, name: str, force: bool = False, wait: bool = True) -> d
     free_before = heavy.free_memory_percent()
     t0 = time.monotonic()
     print(f"[studio] {name}: {step.summary}", file=sys.stderr, flush=True)
-    if step.heavy:
+    if step.heavy and not runner.offloads(name):
         with heavy.heavy_slot(name, step.need_gb, wait=wait):
             t0 = time.monotonic()  # time the work, not the wait
             step.run(work)
