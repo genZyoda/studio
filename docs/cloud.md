@@ -8,7 +8,7 @@ Every number below is labelled **measured** (timed on a real run), **published**
 
 ## The short version
 
-- **The default mascot no longer needs a GPU.** It is now audio-driven 2D lip-sync: mouth shapes timed from the audio (Rhubarb-style cues) and composited by ffmpeg, on the CPU, in seconds per minute of video. A 25-minute recording takes **~14 minutes end to end on the Mac, at $0**.
+- **The default mascot will no longer need a GPU.** The pipeline is switching to audio-driven 2D lip-sync (in progress, not in this change): mouth shapes timed from the audio (Rhubarb-style cues) and composited by ffmpeg, on the CPU, in seconds per minute of video. A 25-minute recording should then take **~14 minutes end to end on the Mac, at $0** (estimated).
 - **For the owner's own videos, no cloud is needed.** Keep running locally.
 - **For a hosted service, the default path costs about a cent a minute on a CPU container** ($0.23 for a 25-minute video on Cloudflare Containers, $0.10 on Modal CPU). The price floor is the $1 minimum up to about 30 minutes of video.
 - **GPU becomes an optional premium mode, "face-copy"** (LivePortrait copies the speaker's face onto the mascot). On the Mac it renders at 1.8 fps, about 8 minutes of compute per minute of mascot (measured: ~3 h for a 25-minute recording), and drains the battery. On a rented GPU it is $0.26–0.57 a video and 13–30 minutes.
@@ -68,7 +68,7 @@ price floor   = (cost $ × 3 + card fixed fee ÷ videos per charge) ÷ (1 − ca
 | --- | --- | --- | --- |
 | Cloudflare Containers standard-4 | $0.40 (4 vCPU at $0.000020/vCPU-s, 12 GiB at $0.0000025/GiB-s, 20 GB disk) | Per-second containers on the existing Cloudflare account. CPU is billed on active use, so this is an upper bound. Workers Paid ($5/month) includes 375 vCPU-minutes and 25 GiB-hours a month. | published |
 | Modal CPU, 8 vCPU / 16 GiB | $0.32 ($0.0000131/core-s, 1 core = 2 vCPU; $0.00000222/GiB-s) | Per-second serverless functions, scale to zero | published |
-| Hetzner CCX33, 8 vCPU | $0.22, billed by the started hour | A VM started per job and deleted after | published (third-party tracker; prices rose June 2026) |
+| Hetzner CCX33, 8 vCPU | $0.22, at least a full hour per job | A VM started per job and deleted after | published (third-party tracker; prices rose June 2026) |
 | Modal L4 / A10 (face-copy) | $0.80 / $1.10, +$0.32 for CPU and RAM | Serverless GPU | published |
 | RunPod Serverless 24 GB / RTX 4090, flex (face-copy) | $0.68 / $1.12 | Serverless GPU, scale to zero after 5 s idle | published |
 | AWS g6.xlarge L4 (face-copy) | $0.80, 60 s minimum | On-demand VM | published |
@@ -122,7 +122,7 @@ A worked example: 25 minutes, hosted, lip-sync, on Cloudflare Containers.
 
 What this shows:
 - **Rendering, not the mascot, is now the biggest cost** on the default path. Faster encode settings, or rendering clips at lower resolution, move the total more than anything else.
-- **Per-second billing beats hourly for short jobs.** Hetzner's hourly VM is the cheapest per hour but bills a full hour per job: it costs about the same as Cloudflare at 25 minutes, less from about half an hour on, and only overtakes Modal CPU past about 90 minutes.
+- **Per-second billing beats hourly for short jobs.** Hetzner's hourly VM is the cheapest per hour but bills a full hour per job: it costs about the same as Cloudflare at 25 minutes, less from about half an hour on, and only overtakes Modal CPU past about 75 minutes.
 - **Face-copy roughly doubles the cost** and adds 5–28 minutes (10- to 60-minute videos), even on the fastest GPU.
 
 ### Costs other than compute, per video
@@ -208,7 +208,7 @@ Storage and transfer are rounding errors. Card fees are the largest cost after c
 ## The remote runner (`--runner local|remote`)
 
 - `--runner local` (the default) changes nothing.
-- `--runner remote` sends only the face-copy animation (`REMOTE_STEPS = {"liveportrait"}`) to the worker and runs every other step locally. The default lip-sync mascot always runs locally; it is faster than an upload.
+- `--runner remote` sends only the face-copy animation (`REMOTE_STEPS = {"liveportrait"}`) to the worker and runs every other step locally. The lip-sync mascot, once it lands, always runs locally; it is faster than an upload.
 - With no endpoint configured, it stops before any work and names what's missing.
 
 The client speaks one small HTTP protocol, so the same client works with Modal, RunPod, our own box, or the future service:

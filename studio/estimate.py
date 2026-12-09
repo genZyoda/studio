@@ -144,7 +144,7 @@ CPU_OFFERS: tuple[CpuOffer, ...] = (
         speed=2.0,
         cold_start_s=Figure(60.0, "estimated", "VM boot and image pull"),
         min_billed_s=3600.0,
-        note="billed by the started hour, not per second",
+        note="a full hour billed per job (modelled as per second after the first hour)",
     ),
 )
 

@@ -300,7 +300,10 @@ class JobStore:
     def delete(self, job_id: str) -> None:
         """Stop the job if it is running and remove everything it holds."""
         folder = self._dir(job_id)
-        self.sync_in()
+        try:
+            self.sync_in()  # best effort: a delete must not fail because the volume is busy
+        except Exception:
+            pass
         (self.root / TOMBSTONES / job_id).write_text(repr(self.clock()))
         handle_file = self.root / HANDLES / job_id
         try:
