@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import subprocess
 from pathlib import Path
@@ -46,6 +47,19 @@ def ff(*args: str) -> list[str]:
     return [config.tools().ffmpeg, "-hide_banner", "-nostdin", "-y", "-v", "error", *args]
 
 
+@functools.cache
+def aac_encoder() -> str:
+    """Apple's AAC encoder (AudioToolbox) when this ffmpeg has it, else ffmpeg's own. ffmpeg's
+    own spins forever on some inputs (seen at 192k on steady tones in ffmpeg 9.1)."""
+    try:
+        out = subprocess.run(
+            [config.tools().ffmpeg, "-hide_banner", "-encoders"], capture_output=True, text=True, timeout=30
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return "aac"
+    return "aac_at" if " aac_at " in out else "aac"
+
+
 def esc_filter_path(p: Path | str) -> str:
     """Escape a path for use inside an ffmpeg filter argument."""
     s = str(p)
@@ -54,11 +68,21 @@ def esc_filter_path(p: Path | str) -> str:
     return s
 
 
+def any_of(terms: list[str]) -> str:
+    """terms joined with '+' as a balanced tree: ffmpeg's expression parser refuses nesting past
+    about 100 levels, and a flat a+b+c+... nests one level per term (a video with 118 kept
+    ranges failed to render)."""
+    if not terms:
+        return "0"
+    if len(terms) == 1:
+        return terms[0]
+    mid = len(terms) // 2
+    return f"({any_of(terms[:mid])}+{any_of(terms[mid:])})"
+
+
 def between(ranges: list[tuple[float, float]], var: str = "t") -> str:
     """An ffmpeg expression true inside any [a, b) range."""
-    if not ranges:
-        return "0"
-    return "+".join(f"between({var},{a - 0.0005:.4f},{b - 0.0005:.4f})" for a, b in ranges)
+    return any_of([f"between({var},{a - 0.0005:.4f},{b - 0.0005:.4f})" for a, b in ranges])
 
 
 def font() -> str:

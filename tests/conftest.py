@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import signal
 import subprocess
 from pathlib import Path
 
@@ -107,6 +109,10 @@ def studio_root(tmp_path, monkeypatch) -> Path:
     monkeypatch.setenv("STUDIO_LOCK", str(tmp_path / "heavy.lock"))
     monkeypatch.setenv("STUDIO_PRIVATE_TERMS", str(tmp_path / "no-terms.txt"))
     monkeypatch.setenv("STUDIO_RESERVE_GB", "0")
+    # Tests take their own lock; they must not wait on a real render running on the machine.
+    from studio import heavy
+
+    monkeypatch.setattr(heavy, "other_heavy_processes", lambda: [])
     return root
 
 
@@ -121,3 +127,21 @@ def fake_words(path: Path) -> None:
         segs.append({"start": a, "end": t, "text": text, "words": words})
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"segments": segs}))
+
+
+@pytest.fixture(autouse=True)
+def time_limit():
+    """No test may run away with the CPU: past the limit the test fails, and the step's tools
+    are stopped with it (heavy.run stops its process group on any exception)."""
+    limit = int(os.environ.get("STUDIO_TEST_TIMEOUT", "300"))
+
+    def expire(signum, frame):
+        raise TimeoutError(f"test ran longer than {limit} s (STUDIO_TEST_TIMEOUT)")
+
+    old = signal.signal(signal.SIGALRM, expire)
+    signal.alarm(limit)
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, old)

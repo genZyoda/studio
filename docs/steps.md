@@ -39,7 +39,7 @@ the recording's duration. A cloud runner rewrites those paths to wherever it put
 | captions | no | cut/timeline.json, transcript/words.json | captions/program.srt, captions/program.ass, out/video.srt |
 | privacy-scan | yes, ~2 GB | screen | privacy/flags.json (+ frames/ with flagged frames only, hits.jsonl) |
 | privacy-report | no | privacy/flags.json, cut/timeline.json (optional) | privacy/report.html, privacy/thumbs/ |
-| mascot | yes, ~6 GB | cut/timeline.json, camera, mascot images | mascot/track.mp4 (program length, 15 fps) |
+| mascot | yes, ~3 GB (lipsync) or ~6 GB (liveportrait) | lipsync: cut/timeline.json, audio/program.wav, transcript/words.json, mascot images; liveportrait: cut/timeline.json, camera, mascot images | mascot/track.mp4 (program length; 30 fps lipsync, 15 fps liveportrait), mascot/track.json |
 | render | yes, ~4 GB | screen, cut/timeline.json, audio/program.wav, audio/loudness.json, mascot/track.mp4, privacy/flags.json + decisions.json, captions/program.ass (if burned) | out/video.mp4, render/render.json |
 | clips | yes, ~2 GB | out/video.mp4, cut/timeline.json, transcript/words.json | clips/*.mp4, clips/clips.json |
 | thumbnails | no | out/video.mp4, cut/timeline.json | thumbs/*.jpg, thumbs/thumbnails.json |
@@ -59,7 +59,8 @@ flag re-runs only `render` and what reads its output.
 Every output is written to a `.part` file and renamed when complete, so a crash never leaves a
 half-written file that looks finished. Long steps also resume inside themselves:
 `privacy-scan` keeps the frames it already read in `hits.jsonl`, and `mascot` names each
-animated chunk by a hash of its content, so a stopped run picks up at the next chunk.
+piece of lip-sync cues (or animated LivePortrait chunk) by a hash of its content, so a stopped
+run picks up at the next piece and a changed cut only redoes the pieces that changed.
 
 ## The timeline contract
 
@@ -80,7 +81,7 @@ animated chunk by a hash of its content, so a stopped run picks up at the next c
 ```
 
 - `src_*` are seconds in the recording, `prog_*` seconds in the finished video.
-- Every boundary sits on the quantum (1/15 s), so the screen (30 fps), the mascot (15 fps) and
+- Every boundary sits on the quantum (1/15 s), so the screen (30 fps), the mascot (15 or 30 fps) and
   the audio (48 kHz) cut on the same instants and never drift.
 - Anything else that names a moment (clips, chapters, thumbnails, privacy flags) does so in
   source seconds, so it survives a re-cut; `studio.timeline.to_program` and `map_range` turn

@@ -23,9 +23,10 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import IO
 
 from . import config
 
@@ -40,9 +41,16 @@ HEAVY_PATTERNS = (
     "auto-editor",
     "ffmpeg",
     "tesseract",
+    "rhubarb",
+    "lp_poses",
 )
-EXECUTABLES = {"ffmpeg", "tesseract", "auto-editor"}  # by process name (auto-editor: also as a script)
-SCRIPTS = {"inference.py", "lp_worker", "whisper_worker", "mlx_whisper", "auto-editor"}
+EXECUTABLES = {
+    "ffmpeg",
+    "tesseract",
+    "auto-editor",
+    "rhubarb",
+}  # by process name (auto-editor: also as a script)
+SCRIPTS = {"inference.py", "lp_worker", "lp_poses", "whisper_worker", "mlx_whisper", "auto-editor"}
 
 
 def total_memory() -> int:
@@ -240,8 +248,10 @@ def run(
     env: dict[str, str] | None = None,
     cwd: Path | None = None,
     stdout: Path | None = None,
+    feed: Callable[[IO[bytes]], None] | None = None,
 ) -> None:
-    """Run one tool under /usr/bin/time -l, logging its stderr, and record its peak memory."""
+    """Run one tool under /usr/bin/time -l, logging its stderr, and record its peak memory.
+    With `feed`, the tool reads its input from a pipe that feed(stdin) writes."""
     log.parent.mkdir(parents=True, exist_ok=True)
     timed = [*time_prefix(), *cmd]
     t0 = time.monotonic()
@@ -252,8 +262,26 @@ def run(
         try:
             # Its own process group, so stopping the step stops the tool (and anything it started)
             # instead of leaving it running outside the lock.
-            proc = subprocess.Popen(timed, stderr=err, stdout=out, env=env, cwd=cwd, start_new_session=True)
+            proc = subprocess.Popen(
+                timed,
+                stderr=err,
+                stdout=out,
+                stdin=subprocess.PIPE if feed else subprocess.DEVNULL,
+                env=env,
+                cwd=cwd,
+                start_new_session=True,
+            )
             try:
+                if feed and proc.stdin:
+                    try:
+                        feed(proc.stdin)
+                    except BrokenPipeError:
+                        pass  # the tool stopped reading: its exit status says why
+                    finally:
+                        try:
+                            proc.stdin.close()
+                        except BrokenPipeError:
+                            pass
                 proc.wait()
             except BaseException:
                 kill_group(proc)
@@ -268,6 +296,57 @@ def run(
     USAGE.add(Path(str(cmd[0])).name, foot, rss, seconds)
     if proc.returncode != 0:
         raise SystemExit(f"{Path(str(cmd[0])).name} failed (exit {proc.returncode}); see {log}")
+
+
+def run_many(
+    jobs: Sequence[tuple[Sequence[str], Path]],
+    parallel: int,
+    on_done: Callable[[int], None] | None = None,
+) -> None:
+    """Run small single-threaded tools side by side, at most `parallel` at once, each under
+    /usr/bin/time -l with its own log; on_done(i) runs as soon as job i succeeds, so its work is
+    kept even if a later one fails. If one fails, or the step is stopped, every one still
+    running is stopped too (each has its own process group)."""
+    pending = list(enumerate(jobs))
+    running: dict[subprocess.Popen, tuple[int, Sequence[str], Path, float, IO]] = {}
+    try:
+        while pending or running:
+            while pending and len(running) < max(1, parallel):
+                i, (cmd, log) = pending.pop(0)
+                log.parent.mkdir(parents=True, exist_ok=True)
+                err = open(log, "a")
+                err.write(f"\n$ {' '.join(str(c) for c in cmd)}\n")
+                err.flush()
+                proc = subprocess.Popen(
+                    [*time_prefix(), *cmd],
+                    stderr=err,
+                    stdout=err,
+                    stdin=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+                running[proc] = (i, cmd, log, time.monotonic(), err)
+            done = [p for p in running if p.poll() is not None]
+            if not done:
+                time.sleep(0.05)
+                continue
+            failed = None
+            for proc in done:  # keep every success first, then report a failure
+                i, cmd, log, t0, err = running.pop(proc)
+                err.close()
+                tail = _tail(log, 4000)
+                rss = _grab(tail, "rss")
+                USAGE.add(Path(str(cmd[0])).name, _grab(tail, "footprint") or rss, rss, time.monotonic() - t0)
+                if proc.returncode != 0:
+                    failed = failed or f"{Path(str(cmd[0])).name} failed (exit {proc.returncode}); see {log}"
+                elif on_done:
+                    on_done(i)
+            if failed:
+                raise SystemExit(failed)
+    except BaseException:
+        for proc, (_, _, _, _, err) in running.items():
+            kill_group(proc)
+            err.close()
+        raise
 
 
 def time_prefix() -> list[str]:

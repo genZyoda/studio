@@ -10,24 +10,29 @@ import sys
 from pathlib import Path
 
 from . import config, estimate, heavy, runner, steps
+from .lipsync import MODES
 from .steps.prep import describe_cap, describe_files, init_work, slug
 from .steps.timeline_step import default_plan
 from .workdir import Work, read_json, write_json
 
 
-def _work_for(target: str, name: str | None) -> Work:
+def _work_for(target: str, name: str | None, mic: str | None = None, camera: str | None = None) -> Work:
     p = Path(target).expanduser()
     if (p / "source.json").exists():
+        if mic or camera:
+            raise SystemExit("--mic/--camera apply when creating a work folder from a recording")
         return Work(p)
     if (p / "recording-meta.json").exists():
-        src = describe_cap(p)
+        src = describe_cap(
+            p, Path(mic).expanduser() if mic else None, Path(camera).expanduser() if camera else None
+        )
         w = Work(config.studio_root() / slug(name or src["name"]))
         init_work(w, src)
         return w
     raise SystemExit(f"{target}: not a Cap recording folder or a studio work folder")
 
 
-def _ensure_plan(w: Work, plan_file: str | None, mascot: str | None) -> None:
+def _ensure_plan(w: Work, plan_file: str | None, mascot: str | None, mode: str | None = None) -> None:
     dest = w / "plan" / "edit.json"
     if plan_file:
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -35,10 +40,12 @@ def _ensure_plan(w: Work, plan_file: str | None, mascot: str | None) -> None:
     if not dest.exists():
         write_json(dest, default_plan(w.source["duration"]))
         print(f"[studio] wrote a default plan (whole recording, tightened): {dest}", file=sys.stderr)
-    if mascot:
+    want = {k: v for k, v in (("name", mascot), ("mode", mode)) if v}
+    if want:
         plan = read_json(dest)
-        if (plan.get("mascot") or {}).get("name") != mascot:
-            plan.setdefault("mascot", {})["name"] = mascot
+        cur = plan.get("mascot") or {}
+        if any(cur.get(k) != v for k, v in want.items()):
+            plan["mascot"] = {**cur, **want}
             write_json(dest, plan)
 
 
@@ -53,8 +60,8 @@ def cmd_init(a) -> None:
         w = Work(config.studio_root() / slug(a.name or Path(a.screen).stem))
         init_work(w, src)
     else:
-        w = _work_for(a.target, a.name)
-    _ensure_plan(w, a.plan, a.mascot)
+        w = _work_for(a.target, a.name, a.mic, a.camera)
+    _ensure_plan(w, a.plan, a.mascot, a.mascot_mode)
     print(w.path)
 
 
@@ -68,8 +75,8 @@ def _use_runner(kind: str | None) -> None:
 
 def cmd_make(a) -> None:
     _use_runner(a.runner)
-    w = _work_for(a.target, a.name)
-    _ensure_plan(w, a.plan, a.mascot)
+    w = _work_for(a.target, a.name, a.mic, a.camera)
+    _ensure_plan(w, a.plan, a.mascot, a.mascot_mode)
     order = steps.ORDER
     if a.only:
         order = [s for s in order if s in a.only.split(",")]
@@ -182,6 +189,11 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--name", help="work folder name (default: from the recording)")
     s.add_argument("--plan", help="editorial plan JSON to use (copied to plan/edit.json)")
     s.add_argument("--mascot", help="mascot name (a folder under the mascots folder)")
+    s.add_argument(
+        "--mascot-mode", choices=MODES, help="lipsync (default: mouth shapes from the audio) or liveportrait"
+    )
+    s.add_argument("--mic", help="use this file's audio instead of the recording's mic track")
+    s.add_argument("--camera", help="use this camera video instead of the recording's camera track")
     s.add_argument("--until", choices=steps.ORDER, help="stop after this step")
     s.add_argument("--only", help="comma-separated steps to run")
     s.add_argument("--force", help="comma-separated steps to redo even if done ('all' for every step)")
@@ -213,6 +225,7 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--name")
     s.add_argument("--plan")
     s.add_argument("--mascot")
+    s.add_argument("--mascot-mode", choices=MODES)
     s.set_defaults(fn=cmd_init)
 
     s = sub.add_parser("step", help="run one step on a work folder")

@@ -18,7 +18,7 @@ from ..privacy import blur_boxes, decide
 from ..timeline import normalize
 from ..workdir import Work, read_json, write_json
 from . import Step, register
-from .mascot import mascot_name
+from .mascot import mascot_enabled
 
 W, H, FPS = 1920, 1080, 30
 
@@ -32,7 +32,7 @@ def _settings(w: Work) -> dict:
         "burn_captions": bool((w.plan.get("captions") or {}).get("burn", False)),
         "pending": (w.plan.get("privacy") or {}).get("pending", "blur"),
         "manual": (w.plan.get("privacy") or {}).get("manual", []),
-        "mascot": bool(mascot_name(w)) and bool(w.source.get("camera")),
+        "mascot": mascot_enabled(w),
         "file": out.get("file", "video.mp4"),
     }
 
@@ -110,7 +110,7 @@ def build_graph(w: Work, tl: dict, st: dict, boxes: list[dict], card_dir: Path) 
             src["screen"],
         ]
         n_frames = sum(round((s["src_end"] - s["src_start"]) * FPS) for s in segs)
-        sel = "+".join(f"between(t,{s['src_start'] - eps:.4f},{s['src_end'] - eps:.4f})" for s in segs)
+        sel = media.any_of([f"between(t,{s['src_start'] - eps:.4f},{s['src_end'] - eps:.4f})" for s in segs])
         # Source time on a fixed 30 fps grid (repeating the last frame across a VFR gap), so the
         # blurs line up with source seconds and every part has exactly its kept length.
         parts = [
@@ -201,12 +201,16 @@ def _run(w: Work) -> None:
         x, y, side, radius = bubble_geometry(w.source.get("camera_layout", {}), width, height)
         mask = _mask(w, side, radius)
         m_idx, k_idx = n_video + 1, n_video + 2
-        inputs += ["-i", str(w / "mascot" / "track.mp4"), "-loop", "1", "-i", str(mask)]
+        # The mask is one image looped: give it the video's length, or ffmpeg keeps looping it
+        # after everything else has ended and never finishes.
+        mask_len = f"{tl['duration'] + 1:.4f}"
+        inputs += ["-i", str(w / "mascot" / "track.mp4")]
+        inputs += ["-loop", "1", "-framerate", str(FPS), "-t", mask_len, "-i", str(mask)]
         on = _mascot_on(tl, w)
         graph += (
             f";[{m_idx}:v]fps={FPS},scale={side}:{side},format=yuva420p[mv]"
             f";[{k_idx}:v]format=gray,scale={side}:{side}[mk]"
-            f";[mv][mk]alphamerge[mascot]"
+            f";[mv][mk]alphamerge=shortest=1[mascot]"
             f";[base][mascot]overlay=x={x}:y={y}:shortest=0:eof_action=pass:enable='{media.between(on)}'[vm]"
         )
         vlast = "vm"
@@ -256,7 +260,7 @@ def _run(w: Work) -> None:
         "-profile:v",
         "high",
         "-c:a",
-        "aac",
+        media.aac_encoder(),
         "-b:a",
         "192k",
         "-ar",

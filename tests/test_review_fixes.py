@@ -395,3 +395,20 @@ def test_render_keeps_every_frame_when_the_screen_size_changes(tmp_path):
         capture_output=True, text=True, check=True,
     ).stdout.strip()  # fmt: skip
     assert int(n) == (2 + 5 + 1) * 30
+
+
+@needs_ffmpeg
+def test_many_ranges_still_parse_in_ffmpeg(tmp_path):
+    """A part with hundreds of kept ranges: the select expression must stay within ffmpeg's
+    nesting limit (a flat a+b+c... of 118 terms failed to parse)."""
+    from studio import config, media
+
+    ranges = [(i * 0.02, i * 0.02 + 0.01) for i in range(300)]
+    expr = media.between(ranges)
+    out = subprocess.run(
+        [config.tools().ffmpeg, "-v", "error", "-f", "lavfi", "-i", "color=s=16x16:r=100:d=6",
+         "-vf", f"select='{expr}'", "-f", "null", "-"],
+        capture_output=True, text=True,
+    )  # fmt: skip
+    assert out.returncode == 0, out.stderr[-300:]
+    assert media.between([]) == "0" and media.between([(1, 2)]).startswith("between(")

@@ -18,13 +18,16 @@ python3 -m venv .venv && .venv/bin/pip install -e '.[privacy,dev]'
 brew install ffmpeg-full auto-editor   # ffmpeg with libass, drawtext and VideoToolbox
 ```
 
-Two heavy tools live in their own environments, because their dependencies clash:
+The heavy tools live in their own environments, because their dependencies clash:
 
 | tool | used by | default location | override |
 |---|---|---|---|
 | mlx_whisper | transcribe | `~/tools/video-venv/bin/python` | `STUDIO_WHISPER_PYTHON` |
-| LivePortrait (with `pretrained_weights`) | mascot | `~/tools/LivePortrait` and its `.venv` | `STUDIO_LIVEPORTRAIT_DIR`, `STUDIO_LIVEPORTRAIT_PYTHON` |
+| [Rhubarb Lip Sync](https://github.com/DanielSWolf/rhubarb-lip-sync/releases) 1.14 (the macOS zip, unpacked) | mascot (lipsync) | `~/tools/rhubarb/rhubarb` | `STUDIO_RHUBARB` |
+| LivePortrait (with `pretrained_weights`) | mascot: making a mascot's mouth set once; `liveportrait` mode | `~/tools/LivePortrait` and its `.venv` | `STUDIO_LIVEPORTRAIT_DIR`, `STUDIO_LIVEPORTRAIT_PYTHON` |
 | ffmpeg | everything | `/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg` | `STUDIO_FFMPEG` |
+
+Rhubarb's macOS build is x86_64 and runs under Rosetta (`softwareupdate --install-rosetta`).
 
 ## Use
 
@@ -43,10 +46,29 @@ finished steps are skipped, and only what depends on a change runs again.
   Choices save to `privacy/decisions.json`; the next `studio make` re-renders with them.
 - **Run one step**: `studio step <name> <workdir>`. **See progress**: `studio status <workdir>`.
   **See time and memory per step**: `studio metrics <workdir>`.
-- **Mascots**: `studio mascots` lists them; `studio mascots --add <name> --image open-mouth.png`
-  adds one. Pick per video with `--mascot <name>` or `plan.mascot.name`. Mascots live in
-  `~/Movies/studio/mascots/<name>/` (`STUDIO_MASCOTS`), never in this repository. Use an image
-  with the mouth **open**: LivePortrait can close a mouth to follow the speaker but not open one.
+- **Mascots**: `studio mascots` lists them; `studio mascots --add <name> --image open-mouth.png
+  --still closed-mouth.png` adds one. Pick per video with `--mascot <name>` or
+  `plan.mascot.name`. Mascots live in `~/Movies/studio/mascots/<name>/` (`STUDIO_MASCOTS`),
+  never in this repository. Two ways to make it talk (`--mascot-mode` or `plan.mascot.mode`):
+  - `lipsync` (default): 2D lip-sync from the audio. Rhubarb Lip Sync reads the program audio
+    (with the transcript, for accuracy) into mouth shapes; each frame shows one mouth drawing,
+    and the head lifts a few pixels with the voice. A few CPU-minutes for a whole video, and no
+    camera needed. The mouth drawings are made once per mascot, the first time it's used:
+    LivePortrait poses the image's own open mouth (a few seconds) and lays each pose over the
+    closed-mouth image, so every drawing is the same art; they're kept in the mascot's
+    `mouths/` folder. To use your own drawings instead, list them in `mascot.json` as
+    `"mouths": {"X": ..., "B": ..., "C": ..., "D": ..., "E": ..., "F": ...}` (X closed, B
+    slightly open with teeth, C open, D wide, E rounded, F puckered; opaque images with the
+    same framing).
+  - `liveportrait`: the speaker's own face drives the mascot. Richer motion, but minutes of
+    GPU per ten seconds of video, and it needs the camera track.
+
+  Work folders made before lip-sync existed switch to it on their next `make` (it then needs
+  Rhubarb, and LivePortrait once for the mascot's mouth set); add `"mode": "liveportrait"` to
+  `plan.mascot` to keep the old behaviour.
+
+  Either way, use an image with the mouth **open** (LivePortrait can close a mouth but not open
+  one) and, ideally, the same art with it closed as the still.
 
 Outputs: `out/video.mp4` (1080p, H.264 on VideoToolbox, -14 LUFS) and `out/video.srt`,
 `clips/*-16x9.mp4` and `*-9x16.mp4`, `thumbs/*.jpg`, `kit/upload-kit.md`,
@@ -82,8 +104,10 @@ a heavy step starts. There is no running watchdog.
    (LivePortrait, Whisper, auto-editor, ffmpeg) is running and there is enough free memory for
    the step plus a reserve kept for you (`STUDIO_RESERVE_GB`, default 8). It says what it's
    waiting for.
-3. **Small pieces**: the mascot is animated only for the seconds it's on screen, at 15 fps and
-   512 px, in 20-second chunks; audio is assembled segment by segment; the privacy scan reads
+3. **Small pieces**: the mascot talks only for the seconds it's on screen: lip-sync cues are read
+   in pieces of at most a minute (a few ~200 MB Rhubarb processes side by side) and the track is
+   a handful of pre-scaled frames piped into one encode; LivePortrait mode animates 20-second
+   chunks at 15 fps and 512 px; audio is assembled segment by segment; the privacy scan reads
    reduced frames one at a time and only frames that changed.
 4. **Models load once**: one LivePortrait process works through every chunk; one Whisper run
    transcribes the whole recording, cached.
@@ -106,7 +130,8 @@ Open source first; studio is the glue.
 | reading the screen | macOS Vision through [ocrmac](https://github.com/straussmaximilian/ocrmac) | built into the OS, accurate, fast, no model download |
 | secrets | [detect-secrets](https://github.com/Yelp/detect-secrets) named detectors + token patterns | well-known token formats; its entropy plugins misfire on single OCR lines, so studio uses its own entropy check |
 | phone numbers | [phonenumbers](https://github.com/daviddrysdale/python-phonenumbers) | real validation instead of a digit regex |
-| talking mascot | [LivePortrait](https://github.com/KwaiVGI/LivePortrait) | drives a still image with the speaker's own face |
+| talking mascot | [Rhubarb Lip Sync](https://github.com/DanielSWolf/rhubarb-lip-sync) | proven audio-to-mouth-shape timing (the standard for 2D animation), small and CPU-only |
+| mascot mouth drawings, `liveportrait` mode | [LivePortrait](https://github.com/KwaiVGI/LivePortrait) | poses the mascot's own mouth once; or drives it with the speaker's face |
 | everything video | ffmpeg (VideoToolbox, libass, delogo) | one pass, GPU encode |
 
 Considered and not used: OpenScrub and

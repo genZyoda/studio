@@ -22,7 +22,7 @@ Without a plan, `studio make` writes a default one: the whole recording, tighten
 
   "tighten": {"silence": true, "fillers": true, "threshold": 0.04, "margin": 0.2, "max_gap": 0.35},
 
-  "mascot": {"name": "my-mascot", "parts": ["hook", "body"], "fps": 15, "size": 512, "chunk_seconds": 20},
+  "mascot": {"name": "my-mascot", "mode": "lipsync", "parts": ["hook", "body"]},
 
   "captions": {"burn": false, "replace": {"acme widgets": "Acme Widgets"}},
 
@@ -59,7 +59,12 @@ Without a plan, `studio make` writes a default one: the whole recording, tighten
   ("um", "uh"), but never cuts inside a word: every transcribed word is kept with a little
   padding, and pauses shorter than `max_gap` stay in.
 - **mascot**: `name` is a folder under the mascots folder. `parts` limits where it appears
-  (default: every source part). It always sits where the recording's camera bubble sat.
+  (default: every source part). It always sits where the recording's camera bubble sat (the
+  bottom-right corner without a camera). `mode` is `lipsync` (default) or `liveportrait`.
+  Lipsync settings: `fps` (30), `size` (512), `bob_px` (8; 0 turns the head bob off),
+  `cue_seconds` (60) and `cue_jobs` (6) for how Rhubarb's reading is split, `recognizer`
+  (`pocketSphinx` for English, `phonetic` for other languages). LivePortrait settings: `fps`
+  (15), `size` (512), `chunk_seconds` (20), `driving_height` (360).
 - **captions.burn**: burn captions into the video. The SRT sidecar is always written.
 - **captions.replace**: fixes for names the transcriber gets wrong, `{"heard": "Right Name"}`;
   whole words, case-insensitive, applied to the video's captions and the clips'.
