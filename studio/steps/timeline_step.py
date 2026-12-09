@@ -33,7 +33,8 @@ def _params(w: Work) -> dict:
     plan = w.plan
     params = {"program": plan.get("program"), "tighten": plan.get("tighten", {})}
     if plan.get("cuts"):  # only when present, so plans without cuts keep their fingerprint
-        params["cuts"] = plan["cuts"]
+        # Only the times: rewording a cut's `why` must not re-render the video.
+        params["cuts"] = [[c["source_in"], c["source_out"]] for c in plan["cuts"]]
     return params
 
 

@@ -28,13 +28,17 @@ speaker's camera instead of a mascot.
 `plan/request/request.md`, about 2 kB per minute of recording:
 
 - **The transcript as timed lines**: one line per phrase, `[start–end]` in source seconds, with
-  pauses of 1.5 s or more marked between them.
+  pauses of 1.5 s or more marked between them. A line the privacy rules flag (a key, an email, a
+  phone number, one of the owner's private terms read aloud) shows as `[private: ...]`.
 - **The screen**: how often it changed, minute by minute (from the privacy scan's sampled
   frames, which are kept only when the screen changed), and up to 48 frames to look at (the
   `look` step: screen changes plus at least one a minute, 960 px wide, in `look/frames/`), each
-  with the text Apple Vision read off it. Only lines new since the previous frame are listed, so
+  with the text Apple Vision read off it. Every region the privacy scan flagged at that moment,
+  and every manual blur box, is painted black on the frame before it is saved or read, whatever
+  the owner later decides about the flag. Only lines new since the previous frame are listed, so
   browser tabs and menus aren't repeated. Any line the privacy rules flag (keys, emails, phone
-  numbers, the owner's private terms) is replaced with `[private: ...]` before it is stored.
+  numbers, the owner's private terms) is replaced with `[private: ...]` before it is stored. A
+  new private term makes the frames be read again.
 - **What to decide** and **the plan's JSON Schema** (`PLAN_SCHEMA` in `studio/planning.py`).
 
 The frames and their text stay in the work folder. The request is read by the agent the owner is
@@ -50,7 +54,11 @@ already running, so it goes nowhere a transcript wouldn't.
   `post` is a note, not an error.
 - Chapters and thumbnails sit in the kept seconds. One just before a kept stretch (up to 2 s, as
   happens when a cut edge moves to a word) moves onto it, with a note.
-- The mascot is `"none"` or an installed one, and the parts it names exist.
+- The mascot is `"none"` or an installed one, its mode is known, and the parts it names exist.
+- Card colours are plain colour names or hex, and `output.file` is a bare file name.
+- Settings the owner set in the current `plan/edit.json` that aren't editorial (`privacy`, with
+  its manual blurs, `output`, `captions`, `transcribe`, `look`, `camera`, `tighten`, and the
+  mascot's mode and settings) carry over into the installed plan unless the draft sets them.
 
 `--out plan/auto.json` installs somewhere else (for comparing). `--compare A B` shows what two
 plans keep and cut (in source seconds, before tightening, with what was said in each stretch

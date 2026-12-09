@@ -120,6 +120,27 @@ def cmd_step(a) -> None:
 
 
 PLANNERS = ("agent", "api")
+# Settings the owner (or studio) set that are not editorial: a checked draft keeps them from the
+# current plan unless it sets them itself, so manual blurs or an output name are never dropped.
+OWNER_KEYS = ("privacy", "output", "captions", "transcribe", "look", "camera", "tighten")
+
+
+def _keep_owner_settings(plan: dict, current: dict) -> dict:
+    out = dict(plan)
+    for key in OWNER_KEYS:
+        if key in current and key not in plan:
+            out[key] = current[key]
+            print(f"note: kept {key} from the current plan")
+    cm, pm = current.get("mascot"), plan.get("mascot")
+    if pm is None and cm is not None:
+        out["mascot"] = cm
+        print("note: kept mascot from the current plan")
+    elif isinstance(pm, dict) and isinstance(cm, dict):
+        extra = {k: v for k, v in cm.items() if k not in pm and k not in ("name", "parts", "why")}
+        if extra:
+            out["mascot"] = {**pm, **extra}
+            print(f"note: kept mascot settings {', '.join(sorted(extra))} from the current plan")
+    return out
 
 
 def _words(w: Work) -> list:
@@ -177,8 +198,9 @@ def cmd_plan(a) -> None:
             print(f"error: {e}")
         if errors:
             raise SystemExit(f"{len(errors)} problem(s) in {src}; fix them and check again")
-        kept = planning.length(planning.kept_seconds(plan, duration))
         out = _in_work(w, a.out)
+        plan = _keep_owner_settings(plan, read_json(w / "plan" / "edit.json", {}))
+        kept = planning.length(planning.kept_seconds(plan, duration))
         if out.exists() and read_json(out) != plan:
             shutil.copyfile(out, out.with_suffix(".prev.json"))
         write_json(out, plan)
@@ -205,12 +227,20 @@ def cmd_plan(a) -> None:
     duration = float(w.source["duration"])
     looked = read_json(w / "look" / "frames.json", {"frames": []})["frames"]
     frames = [{**f, "file": str(w / f["file"])} for f in looked]
+    from .privacy_rules import Rules
+    from .steps.look import redact
+
+    rules = Rules.load(config.private_terms_file())
+    lines = planning.lines(words)
+    lines = [
+        {**ln, "text": t} for ln, t in zip(lines, redact([ln["text"] for ln in lines], rules), strict=True)
+    ]
     text = planning.request_markdown(
         title=w.name,
         duration=duration,
         has_camera=bool(w.source.get("camera")),
         mascots=_mascot_names(),
-        text_lines=planning.lines(words),
+        text_lines=lines,
         gaps=planning.pauses(words, duration),
         changes=planning.screen_changes(read_json(w / "privacy" / "frames.json", [])),
         frames=frames,

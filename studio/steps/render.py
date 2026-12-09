@@ -11,6 +11,7 @@ loudness-normalised (two-pass numbers from the audio step) and muxed.
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 from .. import config, heavy, media
@@ -66,7 +67,9 @@ def _settings(w: Work) -> dict:
         "mascot": shown == "mascot",
         "file": out.get("file", "video.mp4"),
     }
-    if shown == "camera" or camera_beside_mascot(w):  # only when on, so older renders stay done
+    # Set only when the camera shows, so renders without a bubble keep their fingerprint. A
+    # recording with a camera and no mascot (or a partial one) does re-render, now with it.
+    if shown == "camera" or camera_beside_mascot(w):
         st["camera"] = True
     return st
 
@@ -263,6 +266,11 @@ def _run(w: Work) -> None:
     elif not (w.plan.get("privacy") or {}).get("skip"):
         raise SystemExit("render: no privacy scan yet (run privacy-scan, or set plan.privacy.skip)")
 
+    cam = w.source.get("camera")
+    if cam and not Path(cam).exists():
+        print(
+            f"[studio] render: warning: the camera file is missing ({cam}); no camera bubble", file=sys.stderr
+        )
     inputs, graph, n_video = build_graph(w, tl, st, boxes, rdir)
     width, height = st["width"], st["height"]
     audio_idx = n_video

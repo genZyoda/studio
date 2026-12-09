@@ -365,6 +365,22 @@ def _num(x) -> bool:
     return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
 
 
+def _pair(x) -> bool:
+    return isinstance(x, (list, tuple)) and len(x) == 2 and all(_num(v) for v in x)
+
+
+def _moved(a: float, b: float, na: float, nb: float) -> bool:
+    return abs(na - a) > 1e-3 or abs(nb - b) > 1e-3
+
+
+def _part_name(x) -> bool:
+    return isinstance(x, str) and bool(x)
+
+
+COLOR = re.compile(r"^(#|0x)?[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$|^[a-zA-Z]{3,20}$")
+MODES = ("lipsync", "liveportrait")
+
+
 def _word_at(words: Sequence[Word], t: float) -> Word | None:
     lo, hi = 0, len(words)
     while lo < hi:
@@ -397,13 +413,17 @@ def snap_cut(a: float, b: float, words: Sequence[Word]) -> tuple[float, float]:
 
 def kept_seconds(plan: dict, duration: float) -> list[tuple[float, float]]:
     """Source seconds the program plays (any part), after excludes and cuts, before tightening."""
-    cuts = [(c["source_in"], c["source_out"]) for c in plan.get("cuts") or [] if isinstance(c, dict)]
+    cuts = [
+        (float(c["source_in"]), float(c["source_out"]))
+        for c in plan.get("cuts") or []
+        if isinstance(c, dict) and _num(c.get("source_in")) and _num(c.get("source_out"))
+    ]
     keep: list[tuple[float, float]] = []
     for p in plan.get("program") or []:
-        if p.get("type") != "source":
+        if not isinstance(p, dict) or p.get("type") != "source":
             continue
-        rs = [tuple(r) for r in p.get("ranges") or []]
-        ex = [tuple(r) for r in p.get("exclude") or []]
+        rs = [tuple(r) for r in p.get("ranges") or [] if _pair(r)]
+        ex = [tuple(r) for r in p.get("exclude") or [] if _pair(r)]
         keep += subtract(intersect(rs, [(0.0, duration)]), [*ex, *cuts])
     return normalize(keep)
 
@@ -459,6 +479,9 @@ def check_plan(
                 errors.append(f"{where}: a card's duration is 0.5 to 10 seconds")
             if not isinstance(p.get("text"), str) or not p["text"].strip():
                 errors.append(f"{where}: a card needs text")
+            for key in ("background", "color"):
+                if key in p and (not isinstance(p[key], str) or not COLOR.match(p[key])):
+                    errors.append(f"{where}.{key}: a colour name or hex like 0x111111")
             continue
         if p.get("type") != "source":
             errors.append(f"{where}: type is 'source' or 'card'")
@@ -485,7 +508,7 @@ def check_plan(
                     continue
                 b = min(b, duration)
                 na, nb = snap_keep(a, b, words) if key == "ranges" else snap_cut(a, b, words)
-                if (na, nb) != (a, b):
+                if _moved(a, b, na, nb):
                     notes.append(
                         f"{where}.{key}[{j}]: moved [{a:.2f}, {b:.2f}] to word edges [{na:.2f}, {nb:.2f}]"
                     )
@@ -511,7 +534,7 @@ def check_plan(
         if not isinstance(c.get("why"), str) or not c["why"].strip():
             errors.append(f"{where}: say why")
         na, nb = snap_cut(a, min(b, duration), words)
-        if (na, nb) != (a, b):
+        if _moved(a, b, na, nb):
             notes.append(f"{where}: moved [{a:.2f}, {b:.2f}] to word edges [{na:.2f}, {nb:.2f}]")
         fixed_cuts.append({**c, "source_in": round(na, 3), "source_out": round(nb, 3)})
     if "cuts" in plan:
@@ -527,7 +550,7 @@ def check_plan(
         """A moment must be in the kept seconds; one that falls just short of them (a cut edge
         moved to a word edge) moves forward to the next kept second."""
         t = float(item["source_time"])
-        if part is not None and part not in names:
+        if part is not None and (not _part_name(part) or part not in names):
             errors.append(f"{where}: part {part!r} is not in the program")
             return
         spans = part_seconds(plan, part, duration) if part else kept
@@ -553,7 +576,7 @@ def check_plan(
             errors.append(f"{where}: {b - a:.1f} s long; clips are {CLIP_MIN_S:.0f} to {CLIP_MAX_S:.0f} s")
             continue
         part = c.get("part")
-        if part is not None and part not in names:
+        if part is not None and (not _part_name(part) or part not in names):
             errors.append(f"{where}: part {part!r} is not in the program")
             continue
         spans = part_seconds(plan, part, duration) if part else kept
@@ -572,7 +595,7 @@ def check_plan(
             errors.append(f"{where}: needs a title")
             continue
         if ch.get("card") is not None:
-            if ch["card"] not in cards:
+            if not _part_name(ch["card"]) or ch["card"] not in cards:
                 errors.append(f"{where}: card {ch['card']!r} is not in the program")
         elif not _num(ch.get("source_time")):
             errors.append(f"{where}: needs source_time (or card)")
@@ -597,9 +620,26 @@ def check_plan(
                 errors.append(
                     f"mascot.name: {m['name']!r} is not installed ({', '.join(mascots) or 'none are'})"
                 )
-            for part in m.get("parts") or []:
-                if part not in names:
+            parts = m.get("parts") or []
+            if not isinstance(parts, list):
+                errors.append("mascot.parts: a list of part names")
+                parts = []
+            for part in parts:
+                if not _part_name(part) or part not in names:
                     errors.append(f"mascot.parts: {part!r} is not in the program")
+            if m.get("mode") is not None and m["mode"] not in MODES:
+                errors.append(f"mascot.mode: one of {', '.join(MODES)}")
+
+    out = plan.get("output")
+    if out is not None:
+        f = out.get("file") if isinstance(out, dict) else None
+        if not isinstance(out, dict) or (
+            f is not None
+            and (
+                not isinstance(f, str) or not re.fullmatch(r"[\w.-]+\.(mp4|mov|m4v)", f) or f.startswith(".")
+            )
+        ):
+            errors.append("output.file: a plain file name like video.mp4 (no folders)")
 
     yt = plan.get("youtube")
     if yt is not None:

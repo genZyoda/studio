@@ -373,3 +373,114 @@ def test_the_estimate_prices_the_api_planner_and_uses_measured_lipsync():
     assert E.planner_api(25, "Claude Opus 5.5", request_chars=4000, frames=0) < opus
     assert "$0 extra" in E.planner_text(25)
     assert config  # imported for the studio_root fixture's environment
+
+
+# ----------------------------------------------------------------------------- review fixes
+
+
+def test_look_frames_are_painted_over_where_the_scan_flagged_something():
+    from studio.steps.look import frame_filter, masks_at
+
+    boxes = [
+        {"x": 10, "y": 20, "w": 30, "h": 40, "spans": [[5.0, 8.0]]},
+        {"x": 1, "y": 1, "w": 4, "h": 4, "spans": [[50.0, 60.0]]},
+    ]
+    assert (
+        masks_at(boxes, 7.0) == boxes[:1]
+        and masks_at(boxes, 4.6) == boxes[:1]
+        and masks_at(boxes, 20.0) == []
+    )
+    vf = frame_filter(masks_at(boxes, 6.0), [640, 360], 320)
+    assert vf == "scale=640:360,drawbox=x=10:y=20:w=30:h=40:color=black:t=fill,scale=320:-2"
+
+
+def test_the_look_step_reads_again_when_a_private_term_is_added(tmp_path, studio_root, monkeypatch):
+    from studio.steps.look import _params
+
+    w = _work(tmp_path)
+    terms = tmp_path / "terms.txt"
+    monkeypatch.setenv("STUDIO_PRIVATE_TERMS", str(terms))
+    before = _params(w)
+    terms.write_text("projectx\n")
+    assert _params(w) != before
+
+
+def test_check_keeps_the_owners_settings_the_draft_leaves_out(tmp_path, studio_root, capsys):
+    w = _work(tmp_path)
+    manual = [{"t0": 1, "t1": 2, "x": 0, "y": 0, "w": 50, "h": 20}]
+    write_json(
+        w / "plan" / "edit.json",
+        {
+            "version": 1,
+            "title": "old",
+            "program": [{"type": "source", "name": "main", "ranges": [[0, 12]]}],
+            "privacy": {"manual": manual},
+            "output": {"file": "mine.mp4"},
+            "mascot": {"name": None, "mode": "liveportrait", "fps": 12},
+        },
+    )
+    draft = {
+        "version": 1,
+        "title": "new",
+        "program": [{"type": "source", "name": "main", "ranges": [[0, 12]]}],
+        "mascot": {"name": None, "parts": ["main"]},
+        "output": {"file": "agent.mp4"},
+    }
+    write_json(w / "plan" / "draft.json", draft)
+    cli.main(["plan", str(w.path), "--check"])
+    plan = read_json(w / "plan" / "edit.json")
+    assert plan["privacy"]["manual"] == manual  # carried over
+    assert plan["output"] == {"file": "agent.mp4"}  # the draft set it
+    assert plan["mascot"] == {"name": None, "parts": ["main"], "mode": "liveportrait", "fps": 12}
+    assert "kept privacy" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "change, message",
+    [
+        (
+            {"clips": [{"name": "c", "source_in": 6, "source_out": 20, "part": ["main"]}]},
+            "not in the program",
+        ),
+        ({"chapters": [{"title": "x", "card": ["t"]}]}, "not in the program"),
+        ({"chapters": [{"title": "x", "source_time": 6.0, "part": ["main"]}]}, "not in the program"),
+        ({"thumbnails": [{"source_time": 6.0, "part": 3}]}, "not in the program"),
+        ({"mascot": {"name": "m1", "parts": 3}}, "list of part names"),
+        ({"mascot": {"name": "m1", "mode": "puppet"}}, "mascot.mode"),
+        ({"output": {"file": "../../escape.mp4"}}, "output.file"),
+        ({"output": {"file": "/abs/video.mp4"}}, "output.file"),
+        (
+            {"program": [{"type": "card", "name": "t", "duration": 2, "text": "x", "background": "red;x"}]},
+            "background",
+        ),
+    ],
+)
+def test_badly_typed_fields_are_errors_not_crashes(change, message):
+    _p, errors, _ = planning.check_plan(_plan(**change), DUR, WORDS, ["m1"])
+    assert any(message in e for e in errors), errors
+
+
+def test_rechecking_an_installed_plan_moves_nothing():
+    plan, errors, _ = planning.check_plan(_plan(), DUR, WORDS)
+    again, errors2, notes = planning.check_plan(plan, DUR, WORDS)
+    assert errors == errors2 == [] and not [n for n in notes if "word edges" in n]
+
+
+def test_rewording_a_cut_does_not_change_the_timeline(tmp_path):
+    from studio.steps.timeline_step import _params
+
+    w = _work(tmp_path)
+    write_json(w / "plan" / "edit.json", _plan())
+    before = _params(w)
+    reworded = _plan()
+    reworded["cuts"][0]["why"] = "said better"
+    write_json(w / "plan" / "edit.json", reworded)
+    assert _params(w) == before
+
+
+def test_compare_tolerates_an_unchecked_draft():
+    draft = _plan(
+        cuts=[{"source_in": 1}], program=[{"type": "source", "name": "m", "ranges": [[0, 10], "x"]}]
+    )
+    c = planning.compare(draft, _plan(), DUR, WORDS)
+    assert c["kept_a"] == pytest.approx(10.0)
