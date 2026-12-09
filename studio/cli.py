@@ -14,12 +14,16 @@ from .steps.timeline_step import default_plan
 from .workdir import Work, read_json, write_json
 
 
-def _work_for(target: str, name: str | None) -> Work:
+def _work_for(target: str, name: str | None, mic: str | None = None, camera: str | None = None) -> Work:
     p = Path(target).expanduser()
     if (p / "source.json").exists():
+        if mic or camera:
+            raise SystemExit("--mic/--camera apply when creating a work folder from a recording")
         return Work(p)
     if (p / "recording-meta.json").exists():
-        src = describe_cap(p)
+        src = describe_cap(
+            p, Path(mic).expanduser() if mic else None, Path(camera).expanduser() if camera else None
+        )
         w = Work(config.studio_root() / slug(name or src["name"]))
         init_work(w, src)
         return w
@@ -52,13 +56,13 @@ def cmd_init(a) -> None:
         w = Work(config.studio_root() / slug(a.name or Path(a.screen).stem))
         init_work(w, src)
     else:
-        w = _work_for(a.target, a.name)
+        w = _work_for(a.target, a.name, a.mic, a.camera)
     _ensure_plan(w, a.plan, a.mascot)
     print(w.path)
 
 
 def cmd_make(a) -> None:
-    w = _work_for(a.target, a.name)
+    w = _work_for(a.target, a.name, a.mic, a.camera)
     _ensure_plan(w, a.plan, a.mascot)
     order = steps.ORDER
     if a.only:
@@ -167,6 +171,8 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--name", help="work folder name (default: from the recording)")
     s.add_argument("--plan", help="editorial plan JSON to use (copied to plan/edit.json)")
     s.add_argument("--mascot", help="mascot name (a folder under the mascots folder)")
+    s.add_argument("--mic", help="use this file's audio instead of the recording's mic track")
+    s.add_argument("--camera", help="use this camera video instead of the recording's camera track")
     s.add_argument("--until", choices=steps.ORDER, help="stop after this step")
     s.add_argument("--only", help="comma-separated steps to run")
     s.add_argument("--force", help="comma-separated steps to redo even if done ('all' for every step)")

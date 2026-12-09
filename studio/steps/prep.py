@@ -15,8 +15,12 @@ def slug(name: str) -> str:
     return s or "recording"
 
 
-def describe_cap(cap_dir: Path) -> dict:
-    """Read a Cap (cap.so) studio recording folder: separate screen, camera and mic tracks."""
+def describe_cap(cap_dir: Path, mic: Path | None = None, camera: Path | None = None) -> dict:
+    """Read a Cap (cap.so) studio recording folder: separate screen, camera and mic tracks.
+
+    `mic` / `camera` replace Cap's own tracks, e.g. the audio of Cap's exported result.mp4,
+    which carries its enhanced audio and lines up with the recording.
+    """
     cap_dir = Path(cap_dir).expanduser().resolve()
     meta = read_json(cap_dir / "recording-meta.json")
     segs = meta.get("segments") or []
@@ -26,8 +30,14 @@ def describe_cap(cap_dir: Path) -> dict:
         raise SystemExit(f"{cap_dir}: {len(segs)} segments; studio handles single-segment recordings for now")
     seg = segs[0]
     screen = cap_dir / seg["display"]["path"]
-    camera = cap_dir / seg["camera"]["path"] if seg.get("camera") else None
-    mic = cap_dir / seg["mic"]["path"] if seg.get("mic") else None
+    if camera is None and seg.get("camera"):
+        camera = cap_dir / seg["camera"]["path"]
+    if mic is None and seg.get("mic"):
+        mic = cap_dir / seg["mic"]["path"]
+    starts = {k: float(seg[k].get("start_time") or 0.0) for k in ("display", "camera", "mic") if seg.get(k)}
+    if starts and max(starts.values()) - min(starts.values()) > 0.02:
+        # Not handled yet: tracks are assumed to start together. Say so rather than drift quietly.
+        print(f"[studio] warning: Cap tracks start at different times {starts}; expect a sync offset")
     layout = {"x": "right", "y": "bottom", "size": 30.0, "rounding": 100.0}
     cfg_path = cap_dir / "project-config.json"
     if cfg_path.exists():
