@@ -117,7 +117,7 @@ def user_settings() -> UserSettings:
         doc = tomllib.loads(path.read_text())
     except FileNotFoundError:
         return UserSettings()
-    except (OSError, tomllib.TOMLDecodeError) as e:
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
         raise SystemExit(f"{path}: can't read the studio config ({e})") from None
     presenter = doc.get("default_presenter")
     if presenter is not None and presenter not in PRESENTERS:

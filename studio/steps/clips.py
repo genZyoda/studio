@@ -21,13 +21,14 @@ from .render import _settings as render_settings
 # A vertical clip with the speaker's camera (and no mascot): the face sits large in the band above
 # the screen instead of as a small bubble inside it, so it covers neither the screen nor the captions.
 #   0..FACE_Y            free (phone apps draw their own top bar here)
-#   FACE_Y..+FACE_SIDE   the face, centred
+#   FACE_Y..+FACE_H      the face, centred, in a 4:3 window: wider than the bubble's square, so a
+#                        speaker who leans to one side stays in it
 #   SCREEN_Y..+608       the screen, full width
 #   bottom 430 px        captions sit just above it (margin_v), clear of the apps' own controls
 VW, VH = 1080, 1920
-FACE_SIDE, FACE_Y = 400, 150
+FACE_W, FACE_H, FACE_Y = 600, 450, 140
 SCREEN_H = 608  # 1080 wide at 16:9
-SCREEN_Y = FACE_Y + FACE_SIDE + 50
+SCREEN_Y = FACE_Y + FACE_H + 40
 CAPTION_MARGIN = 430
 
 
@@ -91,11 +92,11 @@ def vertical_camera_cmd(w: Work, video, a: float, b: float, ass, work_dir) -> li
     is the master's own, already levelled.
     """
     tl = sub_timeline(read_json(w / "cut" / "timeline.json"), a, b)
-    st = {**render_settings(w), "width": VW, "height": SCREEN_H, "camera_side": FACE_SIDE}
+    st = {**render_settings(w), "width": VW, "height": SCREEN_H, "camera_box": (FACE_W, FACE_H)}
     inputs, graph, n = build_graph(w, tl, st, privacy_boxes(w, st), work_dir)
     layout = w.source.get("camera_layout", {})
     _, _, s0, r0 = bubble_geometry(layout, 1920, 1080)  # keep the master bubble's corner shape
-    mask = _mask(w, FACE_SIDE, max(int(round(r0 * FACE_SIDE / s0)), 1))
+    mask = _mask(w, FACE_W, max(int(round(r0 * FACE_H / s0)), 1), FACE_H)
     dur = b - a
     inputs += ["-ss", f"{a:.3f}", "-t", f"{dur:.3f}", "-i", str(video)]
     inputs += ["-loop", "1", "-framerate", str(FPS), "-t", f"{dur + 1:.4f}", "-i", str(mask)]
@@ -105,7 +106,7 @@ def vertical_camera_cmd(w: Work, video, a: float, b: float, ass, work_dir) -> li
         # A soft, darkened blow-up of the screen behind everything (made small first: it's blurred anyway).
         f";[bgs]scale=-2:480,crop=270:480,boxblur=6:2,scale={VW}:{VH},eq=brightness=-0.08,setsar=1[bg]"
         f";[bg][fg]overlay=0:{SCREEN_Y}[v1]"
-        f";[cam]format=yuva420p[cv];[{n + 1}:v]format=gray,scale={FACE_SIDE}:{FACE_SIDE}[ck]"
+        f";[cam]format=yuva420p[cv];[{n + 1}:v]format=gray,scale={FACE_W}:{FACE_H}[ck]"
         ";[cv][ck]alphamerge=shortest=1[face]"
         f";[v1][face]overlay=x=(W-w)/2:y={FACE_Y}:shortest=0:eof_action=pass:enable='{on}'[v2]"
         f";[v2]subtitles=filename='{media.esc_filter_path(ass)}',format=yuv420p[vout]"

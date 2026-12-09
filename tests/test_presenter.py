@@ -12,7 +12,7 @@ import pytest
 from studio import cli, config, presenter
 from studio.config import UserSettings
 from studio.steps import render
-from studio.steps.clips import FACE_SIDE, FACE_Y, SCREEN_H, SCREEN_Y, VH, sub_timeline
+from studio.steps.clips import FACE_H, FACE_W, FACE_Y, SCREEN_H, SCREEN_Y, VH, VW, sub_timeline
 from studio.timeline import Tighten, build_timeline
 from studio.workdir import Work, read_json, write_json
 
@@ -21,9 +21,9 @@ from .conftest import FFMPEG, fake_words
 CAMERA = UserSettings(default_presenter="camera")
 
 
-def _config(tmp_path: Path, monkeypatch, text: str) -> None:
+def _config(tmp_path: Path, monkeypatch, text: str | bytes) -> None:
     f = tmp_path / "config.toml"
-    f.write_text(text)
+    f.write_bytes(text if isinstance(text, bytes) else text.encode())
     monkeypatch.setenv("STUDIO_CONFIG", str(f))
 
 
@@ -48,6 +48,7 @@ def test_the_config_file_sets_the_default_presenter(tmp_path, monkeypatch):
         'default_presenter = "mascot"\n',  # which mascot?
         'default_mascot = ""\n',
         "default_presenter = camera\n",  # not TOML
+        b"\xff\xfe",  # not text
     ],
 )
 def test_a_broken_config_stops_with_the_reason(tmp_path, monkeypatch, text):
@@ -111,25 +112,60 @@ def _work(tmp_path: Path, camera: bool = True) -> Work:
     return w
 
 
-def test_a_new_default_plan_uses_the_camera(tmp_path, studio_root, monkeypatch):
+def test_a_new_default_plan_uses_the_camera_without_writing_it(tmp_path, studio_root, monkeypatch):
+    monkeypatch.delenv("STUDIO_MASCOT", raising=False)
     _config(tmp_path, monkeypatch, 'default_presenter = "camera"\n')
     w = _work(tmp_path)
     cli._ensure_plan(w, None, None, None)
-    assert read_json(w / "plan" / "edit.json")["mascot"] == "none"
-    assert render.bubble(Work(w.path)) == "camera"
+    assert presenter.is_open(read_json(w / "plan" / "edit.json"))  # the file keeps it open
+    assert w.plan["mascot"] == "none" and render.bubble(w) == "camera"
     # Asking for a mascot still gets one.
     cli._ensure_plan(w, None, "owl", None)
-    assert read_json(w / "plan" / "edit.json")["mascot"] == {"name": "owl"}
+    assert w.plan["mascot"] == {"name": "owl"}
+
+
+def test_changing_the_config_changes_an_open_plan(tmp_path, studio_root, monkeypatch):
+    monkeypatch.delenv("STUDIO_MASCOT", raising=False)
+    w = _work(tmp_path)
+    write_json(w / "plan" / "edit.json", {"version": 1, "mascot": {"name": None}})
+    _config(tmp_path, monkeypatch, 'default_presenter = "none"\n')
+    assert render.bubble(w) is None and render.no_bubble_reason(w) is None
+    _config(tmp_path, monkeypatch, 'default_presenter = "camera"\n')
+    assert render.bubble(w) == "camera"
+    # --no-mascot under a "none" default still shows the camera: the flag is a choice.
+    _config(tmp_path, monkeypatch, 'default_presenter = "none"\n')
+    cli._ensure_plan(w, None, None, None, no_mascot=True)
+    assert render.bubble(w) == "camera"
+
+
+def test_a_mascot_asked_for_in_the_environment_wins(tmp_path, monkeypatch):
+    _config(tmp_path, monkeypatch, 'default_presenter = "camera"\n')
+    w = _work(tmp_path)
+    write_json(w / "plan" / "edit.json", {"version": 1})
+    monkeypatch.setenv("STUDIO_MASCOT", "owl")
+    assert "mascot" not in w.plan
 
 
 def test_a_checked_draft_without_a_mascot_gets_the_camera(tmp_path, studio_root, monkeypatch, capsys):
+    monkeypatch.delenv("STUDIO_MASCOT", raising=False)
     _config(tmp_path, monkeypatch, 'default_presenter = "camera"\n')
     w = _work(tmp_path)
     draft = {"version": 1, "title": "t", "program": [{"type": "source", "name": "main", "ranges": [[0, 12]]}]}
     write_json(w / "plan" / "draft.json", draft)
     cli.main(["plan", str(w.path), "--check"])
-    assert read_json(w / "plan" / "edit.json")["mascot"] == "none"
+    assert "mascot" not in read_json(w / "plan" / "edit.json")
+    assert w.plan["mascot"] == "none"
     assert "your camera" in capsys.readouterr().out
+
+
+def test_a_default_mascot_that_is_not_installed_fails_the_check(tmp_path, studio_root, monkeypatch):
+    _config(tmp_path, monkeypatch, 'default_presenter = "mascot"\ndefault_mascot = "owl"\n')
+    w = _work(tmp_path)
+    draft = {"version": 1, "title": "t", "program": [{"type": "source", "name": "main", "ranges": [[0, 12]]}]}
+    write_json(w / "plan" / "draft.json", draft)
+    with pytest.raises(SystemExit) as e:
+        cli.main(["plan", str(w.path), "--check"])
+    assert "'owl' is not installed" in str(e.value)
 
 
 def test_without_a_camera_the_video_has_no_bubble_and_says_why(tmp_path, monkeypatch):
@@ -143,6 +179,9 @@ def test_without_a_camera_the_video_has_no_bubble_and_says_why(tmp_path, monkeyp
     w = _work(tmp_path / "b")
     write_json(w / "plan" / "edit.json", {"mascot": "none"})
     assert render.no_bubble_reason(w) is None
+    w = _work(tmp_path / "c", camera=False)
+    write_json(w / "plan" / "edit.json", {"mascot": {"name": "owl", "mode": "liveportrait"}})
+    assert "liveportrait" in render.no_bubble_reason(w)
 
 
 # ----------------------------------------------------------------------------- vertical clips
@@ -167,8 +206,15 @@ def test_a_clip_is_its_own_timeline_starting_at_zero():
 def test_the_vertical_layout_keeps_face_screen_and_captions_apart():
     caption_top = VH - 430 - 2 * 90  # two lines of 70 px captions above their margin
     assert FACE_Y >= 120  # below the phone apps' own top bar
-    assert FACE_Y + FACE_SIDE < SCREEN_Y
+    assert FACE_Y + FACE_H < SCREEN_Y
     assert SCREEN_Y + SCREEN_H < caption_top
+    assert FACE_W < VW and FACE_W / FACE_H > 1  # wider than the bubble's square
+
+
+def test_the_camera_crop_keeps_the_window_shape_and_the_middle():
+    assert render.camera_crop(1280, 720, 368, 368) == (720, 720)  # the bubble: as before
+    assert render.camera_crop(1280, 720, 600, 450) == (960, 720)
+    assert render.camera_crop(640, 480, 1600, 900) == (640, 360)  # wider than the camera
 
 
 def _has_videotoolbox() -> bool:

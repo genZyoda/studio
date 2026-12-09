@@ -40,8 +40,7 @@ def _ensure_plan(
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(plan_file, dest)
     if not dest.exists():
-        plan, _ = presenter.apply_default(default_plan(w.source["duration"]), config.user_settings())
-        write_json(dest, plan)
+        write_json(dest, default_plan(w.source["duration"]))
         print(
             f"[studio] wrote a default plan (whole recording, tightened): {dest}\n"
             f"[studio] for an edited cut, have an agent plan it first: studio plan {w.path}",
@@ -201,9 +200,18 @@ def cmd_plan(a) -> None:
             raise SystemExit(f"{len(errors)} problem(s) in {src}; fix them and check again")
         out = _in_work(w, a.out)
         plan = _keep_owner_settings(plan, read_json(w / "plan" / "edit.json", {}))
-        plan, notes = presenter.apply_default(plan, config.user_settings())
+        # The owner's default presenter applies as the plan is read (Work.plan); say what it will be.
+        settings = config.user_settings()
+        _, notes = presenter.apply_default(plan, settings)
         for n in notes:
             print(f"note: {n}")
+        if notes and presenter.is_open(plan) and settings.default_presenter == "mascot":
+            if settings.default_mascot not in _mascot_names():
+                raise SystemExit(
+                    f"your default mascot {settings.default_mascot!r} is not installed "
+                    f"({', '.join(_mascot_names()) or 'none are'}); fix default_mascot in "
+                    f"{config.user_config_file()} or name a mascot in the plan"
+                )
         kept = planning.length(planning.kept_seconds(plan, duration))
         if out.exists() and read_json(out) != plan:
             shutil.copyfile(out, out.with_suffix(".prev.json"))

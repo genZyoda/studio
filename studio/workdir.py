@@ -91,8 +91,19 @@ class Work:
 
     @property
     def plan(self) -> dict:
+        """plan/edit.json, with the owner's default presenter wherever it names none. The default is
+        applied here, as the plan is read, and never written into the file: a later change to the
+        owner's config (or a flag) then takes effect, and a default is never mistaken for a choice."""
         p = self / "plan" / "edit.json"
-        return read_json(p) if p.exists() else {}
+        if not p.exists():
+            return {}
+        plan = read_json(p)
+        if os.environ.get("STUDIO_MASCOT"):  # asking for a mascot in the environment counts too
+            return plan
+        from .config import user_settings
+        from .presenter import apply_default
+
+        return apply_default(plan, user_settings())[0]
 
     def done_file(self, step: str) -> Path:
         return self / ".studio" / "done" / f"{step}.json"

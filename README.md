@@ -57,10 +57,11 @@ finished steps are skipped, and only what depends on a change runs again.
   default_presenter = "camera"   # your own camera; or "mascot" (with default_mascot = "<name>"), or "none"
   ```
 
-  New plans (`studio make` without a plan, and an agent's plan through `studio plan --check`) then
-  use it wherever they don't name a presenter, and the plan request tells the agent. `--mascot`, or
-  a mascot the plan names, still wins. A recording without a camera track gets no bubble, and the
-  render says why.
+  Every plan that doesn't name a presenter then uses it: it's applied as the plan is read, never
+  written into `plan/edit.json`, so changing the setting changes those videos on their next
+  `studio make`. The plan request tells the agent too. `--mascot`, `--no-mascot`, `STUDIO_MASCOT`,
+  or a mascot the plan names still wins. A recording without a camera track gets no bubble, and
+  the render says why.
 - **Review privacy**: `studio review <workdir>` opens the report. Red flags (keys, emails, IDs,
   phone numbers) are blurred automatically; undo any of them. Amber flags (addresses, private
   URLs, billing screens, your own private terms) are blurred unless you choose "Leave it".

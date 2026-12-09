@@ -6,7 +6,8 @@ The owner sets it once, in their own config file (config.user_config_file()):
     default_presenter = "mascot"   # with default_mascot = "<name>"
     default_presenter = "none"     # no bubble at all
 
-A plan or a flag always wins: `--mascot`, `--no-mascot`, or a `mascot` the plan names. Pure
+A plan or a flag always wins: `--mascot`, `--no-mascot`, `STUDIO_MASCOT`, or a `mascot` the plan
+names. The default is applied as the plan is read (`Work.plan`), never written into it. Pure
 functions only, so the rule is easy to test.
 """
 
