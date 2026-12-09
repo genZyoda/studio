@@ -50,10 +50,22 @@ def face_box(layout: dict) -> tuple[int, int, int, int]:
     return x, y, size, max(radius - 2, 1)
 
 
+BAND = 0.30  # the text band's share of the height
+
+
+def face_fits(layout: dict) -> bool:
+    """The big face leaves the text band clear: the bubble sits at the top or bottom (one centred top
+    to bottom leaves no band), and is small enough that the face covering it stops short of the band."""
+    y = layout.get("y", "bottom")
+    if y == "center":
+        return False
+    _, fy, size, _ = face_box(layout)
+    return fy + size <= TH * (1 - BAND) if y == "top" else fy >= TH * BAND
+
+
 def big_face(w: Work) -> bool:
-    """Thumbnails show the face large: the camera presents throughout (no mascot) from a top or
-    bottom corner (a bubble centred top to bottom leaves no band for the text to sit clear of it)."""
-    return camera_vertical(w) and (w.source.get("camera_layout") or {}).get("y", "bottom") != "center"
+    """Thumbnails show the face large: the camera presents throughout (no mascot), and it fits."""
+    return camera_vertical(w) and face_fits(w.source.get("camera_layout") or {})
 
 
 def _inputs(w: Work) -> list[Path]:
@@ -89,15 +101,15 @@ def _run(w: Work) -> None:
         src_t = to_source(tl, p) if face else None
         # The text's band: away from a big face (top, unless the bubble is at the top), else the bottom.
         top_face = (w.source.get("camera_layout") or {}).get("y") == "top"
-        band = 0.0 if src_t is not None and not top_face else 0.70
+        band = 0.0 if src_t is not None and not top_face else 1 - BAND
         vf = f"scale={TW}:{TH}"
         if t.get("text"):
             tf = tdir / f"thumb{i:02d}.txt"
             tf.write_text(t["text"])
             vf += (
-                f",drawbox=y=ih*{band}:w=iw:h=ih*0.30:color=black@0.55:t=fill,"
+                f",drawbox=y=ih*{band}:w=iw:h=ih*{BAND}:color=black@0.55:t=fill,"
                 f"drawtext=fontfile='{media.esc_filter_path(media.font())}':textfile='{media.esc_filter_path(tf)}':"
-                f"expansion=none:fontcolor=white:fontsize=64:x=48:y=h*{band}+(h*0.30-th)/2"
+                f"expansion=none:fontcolor=white:fontsize=64:x=48:y=h*{band}+(h*{BAND}-th)/2"
             )
         jpg = tdir / f"thumb{i:02d}.jpg"
         if src_t is None:

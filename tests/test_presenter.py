@@ -334,3 +334,18 @@ def test_the_big_thumbnail_face_covers_the_bubble(x, y, size):
     x0, y0, x1, y1 = int(bx * k), int(by * k), -(-(bx + side) * k // 1), -(-(by + side) * k // 1)
     assert fx <= x0 and fy <= y0 and x1 <= fx + fs and y1 <= fy + fs
     assert fr <= br * k  # corners no rounder than the bubble's, so its corner can't peek out
+
+
+@pytest.mark.parametrize("x", ["left", "center", "right"])
+@pytest.mark.parametrize("y", ["top", "center", "bottom"])
+@pytest.mark.parametrize("size", [20.0, 30.0, 40.0, 50.0, 58.0, 80.0])
+def test_a_big_thumbnail_face_never_reaches_the_text_band(x, y, size):
+    from studio.steps.thumbnails import BAND, TH, face_box, face_fits
+
+    layout = {"x": x, "y": y, "size": size, "rounding": 100.0}
+    if not face_fits(layout):
+        assert y == "center" or size >= 50  # these go back to the plain frame
+        return
+    _, fy, fs, _ = face_box(layout)
+    band = (0, TH * BAND) if y == "bottom" else (TH * (1 - BAND), TH)
+    assert fy >= band[1] or fy + fs <= band[0]
