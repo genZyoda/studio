@@ -292,6 +292,9 @@ const token=new URLSearchParams(location.search).get('token')||'';
 const ro=!served;
 let dec=D.decisions||{version:1};
 let REQ=D.requests||[];
+/* a list from the server can be older than one already shown: keep every request either has seen, the server's status winning */
+function mergeReq(list){if(!Array.isArray(list))return;const by=new Map(REQ.map(r=>[r.id,r]));for(const r of list)by.set(r.id,r);
+  const seen=new Set(list.map(r=>r.id));REQ=[...list,...REQ.filter(r=>!seen.has(r.id))].map(r=>by.get(r.id)).sort((a,b)=>(a.at||'').localeCompare(b.at||''))}
 const $=id=>document.getElementById(id);
 const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
 function h(tag,attrs,...kids){const e=document.createElement(tag);for(const [k,v] of Object.entries(attrs||{})){if(v==null||v===false)continue;
@@ -308,14 +311,14 @@ const still=k=>D.stills&&D.stills[k]?fileUrl(D.stills[k]):null;
 const img=(src,alt,cls)=>src?h('img',{src,alt:alt||'',loading:'lazy',class:cls,draggable:'false'}):null;
 const dur=()=>D.video.duration||0;
 /* ------------------------------------------------------------------ saving */
-let saving=Promise.resolve(),edits=0;
+let saving=Promise.resolve(),edits=0,inflight=0;/* saves not finished yet: a reload waits for them */
 function status(t,bad){const s=$('saved');s.textContent=t;s.className=bad?'bad':''}
-function decide(fn){if(ro)return;const before=items().filter(i=>!i.done).map(i=>i.id);fn(dec);edits++;advance(before);renderAll();saving=saving.then(push)}
+function decide(fn){if(ro)return;const before=items().filter(i=>!i.done).map(i=>i.id);fn(dec);edits++;advance(before);renderAll();inflight++;saving=saving.then(push).finally(()=>inflight--)}
 async function push(){
   const sent=edits;
   try{const r=await fetch(api('/api/state'),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(dec)});
     if(!r.ok){status('Not saved ('+r.status+')',true);return}
-    const j=await r.json();D.stale=j.stale||[];D.active_plan=j.active_plan;D.rendered_plan=j.rendered_plan;if(j.requests)REQ=j.requests;
+    const j=await r.json();D.stale=j.stale||[];D.active_plan=j.active_plan;D.rendered_plan=j.rendered_plan;mergeReq(j.requests);
     if(sent===edits&&j.decisions){const same=(a,b)=>{a={...a};b={...b};delete a.updated_at;delete b.updated_at;return JSON.stringify(a)===JSON.stringify(b)};
       const changed=!same(j.decisions,dec);dec=j.decisions;if(changed)renderAll()}
     status('Saved '+new Date().toLocaleTimeString([], {hour:'numeric',minute:'2-digit'}));renderBanners();renderEdits();
@@ -392,9 +395,9 @@ function renderBanners(){const b=$('banners');b.textContent='';
 /* ------------------------------------------------------------------ Tell Claude */
 const drafts={};
 function sentFor(item){return REQ.filter(r=>r.item===item)}
-async function sendRequest(o){
-  const r=await fetch(api('/api/request'),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(o)});
-  if(!r.ok)throw new Error(r.status);const j=await r.json();REQ=j.requests||REQ;return j.request}
+async function sendRequest(o){inflight++;
+  try{const r=await fetch(api('/api/request'),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(o)});
+  if(!r.ok)throw new Error(r.status);const j=await r.json();mergeReq(j.requests);return j.request}finally{inflight--}}
 function tellBox(o){/* o: {item,label,t,light} */
   const wrap=h('div',{class:'tell'});const d=drafts[o.item]||(drafts[o.item]={open:false,text:''});
   const sent=sentFor(o.item);
@@ -646,10 +649,10 @@ renderNav();renderFooter();renderAll();
 
 if(served){
   /* the decisions on disk, unless the owner has already clicked something (that newer choice wins) */
-  fetch(api('/api/state')).then(r=>r.ok?r.json():null).then(j=>{if(!j)return;if(j.requests)REQ=j.requests;if(j.decisions&&edits===0)dec=j.decisions;renderAll()}).catch(()=>{});
+  fetch(api('/api/state')).then(r=>r.ok?r.json():null).then(j=>{if(!j)return;mergeReq(j.requests);if(j.decisions&&edits===0)dec=j.decisions;renderAll()}).catch(()=>{});
   /* review mode: when a new render lands, reload (or offer to, if you're typing) */
   let rev=D.rev||null;
-  const busy=()=>{const a=document.activeElement;return(a&&a.tagName==='TEXTAREA')||Object.values(drafts).some(d=>d.text&&d.text.replace(/^At [0-9:]+: $/,'').trim())||(V&&!V.paused)||(S&&!S.paused)||!!drawing};
+  const busy=()=>{const a=document.activeElement;return(a&&a.tagName==='TEXTAREA')||Object.values(drafts).some(d=>d.text&&d.text.replace(/^At [0-9:]+: $/,'').trim())||(V&&!V.paused)||(S&&!S.paused)||!!drawing||inflight>0};
   setInterval(()=>{fetch(api('/api/version')).then(r=>r.ok?r.json():null).then(j=>{if(!j)return;if(rev===null){rev=j.rev;return}
     if(j.rev!==rev){if(busy()){if(!newRender){newRender=true;renderBanners()}}else location.reload()}}).catch(()=>{})},4000)}
 </script></body></html>
