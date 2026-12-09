@@ -97,14 +97,10 @@ def sweep() -> None:
 
 @app.function(image=gpu_image, volumes={WEIGHTS: weights_volume}, timeout=3600)
 def fetch_weights() -> None:
-    """Download LivePortrait's weights into the weights volume, once (LivePortrait's README)."""
-    import subprocess
+    """Download LivePortrait's weights into the weights volume, once."""
+    from studio.remote.weights import fetch_liveportrait_weights
 
-    subprocess.run(
-        ["hf", "download", "KwaiVGI/LivePortrait", "--local-dir", str(WEIGHTS)]
-        + ["--exclude", "*.git*", "README.md", "docs"],
-        check=True,
-    )
+    fetch_liveportrait_weights(WEIGHTS)
     weights_volume.commit()
 
 

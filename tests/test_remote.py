@@ -364,3 +364,17 @@ def test_a_delete_during_launch_still_cancels_the_call(tmp_path):
     store.start(job)
     assert cancelled == ["h-3"]
     assert not (tmp_path / "s" / ".handles" / job).exists()
+
+
+def test_weights_are_fetched_with_every_exclude_pattern_as_a_pattern(tmp_path):
+    from studio.remote.weights import fetch_liveportrait_weights
+
+    calls: list[dict[str, Any]] = []
+    fetch_liveportrait_weights(tmp_path / "w", download=lambda **kw: calls.append(kw))
+    assert calls == [
+        {
+            "repo_id": "KwaiVGI/LivePortrait",
+            "local_dir": str(tmp_path / "w"),
+            "ignore_patterns": ["*.git*", "README.md", "docs/*"],
+        }
+    ]
