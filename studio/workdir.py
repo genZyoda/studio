@@ -102,7 +102,8 @@ def merge_owner_settings(plan: dict, current: dict, notes: list[str] | None = No
     out = dict(plan)
     say = notes.append if notes is not None else (lambda _m: None)
     for key in OWNER_KEYS:
-        if key in current and key not in plan:
+        missing = key not in plan or (key == "privacy" and not isinstance(plan.get(key), dict))
+        if key in current and missing:
             out[key] = current[key]
             say(f"kept {key} from the current plan")
     cur_manual = list((current.get("privacy") or {}).get("manual") or [])
@@ -121,6 +122,26 @@ def merge_owner_settings(plan: dict, current: dict, notes: list[str] | None = No
         if extra:
             out["mascot"] = {**pm, **extra}
             say(f"kept mascot settings {', '.join(sorted(extra))} from the current plan")
+    return out
+
+
+def safest_privacy(privacies: list[object]) -> dict:
+    """One privacy setting from several plans' (the first is the base): every manual blur any of
+    them has, and unreviewed flags blurred unless every plan leaves them visible."""
+    dicts = [p for p in privacies if isinstance(p, dict)]
+    out = dict(dicts[0]) if dicts and dicts[0] is privacies[0] else {}
+    manual: list = []
+    for d in dicts:
+        for m in d.get("manual") or []:
+            if m not in manual:
+                manual.append(m)
+    if manual:
+        out["manual"] = manual
+    every_keep = (
+        bool(dicts) and len(dicts) == len(privacies) and all(d.get("pending") == "keep" for d in dicts)
+    )
+    if not every_keep and out.get("pending") == "keep":
+        out["pending"] = "blur"
     return out
 
 
@@ -167,11 +188,23 @@ class Work:
     @property
     def plan(self) -> dict:
         """The plan every step reads: the chosen candidate (with the owner's settings from
-        plan/edit.json), plus any blur boxes drawn on the review page."""
+        plan/edit.json), plus any blur boxes drawn on the review page.
+
+        Once an edit has been picked on the review page, privacy is the safest of every candidate
+        plan's (all their manual blurs; pending flags blurred unless every plan says keep), so
+        switching between edits never unblurs anything. Without a pick, plan/edit.json is used
+        exactly as written, as before the review page existed.
+        """
         edit = self / "plan" / "edit.json"
         base = read_json(edit) if edit.exists() else {}
         name = self.plan_name
         plan = base if name == "edit" else merge_owner_settings(read_json(self.plan_path), base)
+        if is_plan_name(self.review.get("edit")):
+            others = [p for p in sorted((self / "plan").glob("*.json")) if is_plan_name(p.stem)]
+            privs = [plan.get("privacy")] + [_read_dict(p).get("privacy") for p in others]
+            safe = safest_privacy(privs)
+            if safe or "privacy" in plan:
+                plan = {**plan, "privacy": safe}
         blurs = [b for b in self.review.get("blurs") or [] if _is_blur(b)]
         if blurs:
             priv = dict(plan.get("privacy") or {})

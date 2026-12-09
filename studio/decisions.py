@@ -43,6 +43,7 @@ CHECK_STATES = ("ok", "fix", "blurred")
 PRIVACY_STATES = ("blur", "keep")
 CLIP_STATES = ("keep", "drop")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,80}")
+CLIP_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,300}")  # what studio.steps.clips.c_name makes
 FILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,80}\.(jpg|jpeg|png)")
 MAX_ITEMS = 5000
 DEFAULT_CHECK_S = 6.0
@@ -79,7 +80,7 @@ def clean(raw: object) -> dict:
             if kept:
                 out[key] = kept
 
-    states("clips", CLIP_STATES)
+    states("clips", CLIP_STATES, CLIP_NAME)
     states("checks", CHECK_STATES)
     states("privacy", PRIVACY_STATES)
     notes = d.get("notes")

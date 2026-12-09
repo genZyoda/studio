@@ -36,7 +36,8 @@ def _clips(w: Work) -> list[tuple[int, dict]]:
 
 
 def c_name(c: dict, i: int) -> str:
-    return re.sub(r"[^a-z0-9]+", "-", str(c.get("name") or f"clip{i + 1}").lower()).strip("-")
+    name = re.sub(r"[^a-z0-9]+", "-", str(c.get("name") or "").lower()).strip("-")[:300].strip("-")
+    return name or f"clip{i + 1}"
 
 
 _name = c_name

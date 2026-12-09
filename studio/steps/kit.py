@@ -113,6 +113,14 @@ def _run(w: Work) -> None:
     )
 
 
+def _params(w: Work) -> dict | None:
+    """Only the picked thumbnail, and only once there is one (so other review choices, and work
+    folders from before the review page, leave the kit as it is)."""
+    doc = w / "thumbs" / "thumbnails.json"
+    picked = chosen_thumbnail(w, read_json(doc)["thumbnails"]) if doc.exists() else None
+    return {"thumbnail": picked} if picked else None
+
+
 register(
     Step(
         name="kit",
@@ -121,10 +129,10 @@ register(
         inputs=lambda w: [w / "cut" / "timeline.json"],
         optional_inputs=lambda w: [
             w.plan_path,
-            w / "review" / "decisions.json",
             w / "clips" / "clips.json",
             w / "thumbs" / "thumbnails.json",
         ],
         outputs=lambda w: [w / "kit" / "upload-kit.md"],
+        params=_params,
     )
 )

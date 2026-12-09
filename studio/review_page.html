@@ -184,11 +184,14 @@ const ro=!served;
 /* ------------------------------------------------------------------ saving */
 let saving=Promise.resolve();
 function status(t,bad){const s=$('saved');s.textContent=t;s.style.color=bad?'var(--privacy)':''}
-function decide(fn){if(ro)return;fn(dec);renderAll();saving=saving.then(push)}
+let edits=0;
+function decide(fn){if(ro)return;fn(dec);edits++;renderAll();saving=saving.then(push)}
 async function push(){
+  const sent=edits;
   try{const r=await fetch('/api/state?token='+encodeURIComponent(token),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(dec)});
     if(!r.ok){status('Not saved ('+r.status+')',true);return}
     const j=await r.json();D.stale=j.stale||[];D.active_plan=j.active_plan;D.rendered_plan=j.rendered_plan;
+    if(sent===edits&&j.decisions){dec=j.decisions;renderAll()}  /* show what was really saved */
     status('Saved '+new Date().toLocaleTimeString([], {hour:'numeric',minute:'2-digit'}));renderBanners();renderEdits();
   }catch(e){status('Not saved: is studio review still running?',true)}}
 async function copy(text,btn){try{await navigator.clipboard.writeText(text)}catch(e){const t=h('textarea',{},text);document.body.append(t);t.select();document.execCommand('copy');t.remove()}

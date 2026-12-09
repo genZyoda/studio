@@ -389,3 +389,49 @@ def test_make_respects_a_dropped_clip_and_the_chosen_thumbnail(recording, studio
     )
     assert [c["name"] for c in m["clips"]] == ["one", "two"] and len(m["thumbnails"]) == 2
     assert open_items(m) == []
+
+
+def test_switching_edits_never_unblurs(tmp_path):
+    m1 = {"t0": 1, "t1": 2, "x": 0, "y": 0, "w": 40, "h": 40}
+    m2 = {"t0": 5, "t1": 6, "x": 10, "y": 10, "w": 40, "h": 40}
+    edit = _plan(privacy={"pending": "blur", "manual": [m1]})
+    w = _work(
+        tmp_path, {"edit": edit, "auto": _plan(privacy={"pending": "keep"}), "bare": _plan(privacy=None)}
+    )
+    decisions.save(w, {"edit": "auto"})
+    assert w.plan["privacy"] == {"pending": "blur", "manual": [m1]}  # the candidate's "keep" loses
+    decisions.save(w, {"edit": "bare"})
+    assert w.plan["privacy"]["manual"] == [m1] and w.plan["privacy"].get("pending", "blur") == "blur"
+    # A blur added by hand to the candidate stays when the owner goes back to edit.
+    write_json(w / "plan" / "auto.json", _plan(privacy={"pending": "keep", "manual": [m2]}))
+    decisions.save(w, {"edit": "edit"})
+    assert w.plan["privacy"]["manual"] == [m1, m2] and w.plan["privacy"]["pending"] == "blur"
+    # Every plan leaving pending flags visible is the one way they stay visible.
+    for n in ("edit", "auto", "bare"):
+        write_json(w / "plan" / f"{n}.json", _plan(privacy={"pending": "keep"}))
+    assert w.plan["privacy"]["pending"] == "keep"
+
+
+def test_a_long_clip_name_can_be_dropped(tmp_path):
+    from studio.steps.clips import _clips, c_name
+
+    long = "Why the queue finally drains on its own once the retry budget is spent and backoff kicks in"
+    clip = {"name": long, "source_in": 1, "source_out": 9}
+    w = _work(tmp_path, {"edit": _plan(clips=[clip, {"name": "!!!", "source_in": 10, "source_out": 19}])})
+    assert (
+        c_name(clip, 0) == re.sub(r"[^a-z0-9]+", "-", long.lower()) and c_name({"name": "!!!"}, 1) == "clip2"
+    )
+    decisions.save(w, {"clips": {c_name(clip, 0): "drop", "clip2": "drop"}})
+    assert _clips(w) == []
+
+
+def test_only_the_thumbnail_pick_makes_the_kit_stale(tmp_path):
+    w = _work(tmp_path, {"edit": _plan()})
+    write_json(w / "thumbs" / "thumbnails.json", {"thumbnails": [{"file": "thumb01.jpg", "text": "One"}]})
+    kit = steps.get("kit")
+    before = kit.params(w)
+    decisions.save(w, {"checks": {"c1": "ok"}, "notes": {"c1": "fine"}, "privacy": {"f": "blur"}})
+    assert kit.params(w) == before is None
+    assert w / "review" / "decisions.json" not in kit.optional_inputs(w)
+    decisions.save(w, {"thumbnail": {"file": "thumb01.jpg", "text": "One"}})
+    assert kit.params(w) == {"thumbnail": {"file": "thumb01.jpg", "text": "One"}}
