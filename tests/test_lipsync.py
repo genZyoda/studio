@@ -337,3 +337,11 @@ def test_the_same_piece_twice_is_read_once(tmp_path, monkeypatch):
     assert [(a, b) for a, b, _ in out] == [(0.0, 2.0), (3.0, 5.0)]
     assert out[0][2] == out[1][2] and out[0][2]
     assert calls.read_text() == "x"
+
+
+def test_remote_runner_offloads_only_liveportrait(tmp_path, monkeypatch):
+    """--runner remote sends LivePortrait away; lip-sync still runs here, under the heavy slot."""
+    monkeypatch.delenv("STUDIO_MASCOT_MODE", raising=False)
+    step = steps.get("mascot")
+    assert not step.runs_remote(_work(tmp_path, {"camera": None}, {"name": "m"}))
+    assert step.runs_remote(_work(tmp_path / "b", {"camera": "c.mp4"}, {"name": "m", "mode": "liveportrait"}))

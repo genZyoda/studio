@@ -83,6 +83,14 @@ Each step reads files from the work folder and writes files into it, with no hid
 the same steps can run elsewhere (a cloud runner) unchanged. The full contract, with every
 step's inputs and outputs, is in [docs/steps.md](docs/steps.md).
 
+## Cost and cloud
+
+`studio estimate <recording>` prints, before anything runs, how long a video takes on this Mac
+and what it would cost on rented machines. Nothing is contacted. `studio make --runner remote`
+sends only the optional face-copy animation to a remote GPU worker; everything else stays
+local. The options, the cost model and the design of a hosted service are in
+[docs/cloud.md](docs/cloud.md).
+
 ## Memory rules
 
 These exist because running several heavy video jobs at once (several LivePortrait processes,

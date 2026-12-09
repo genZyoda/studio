@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import sys
 from pathlib import Path
 
-from . import config, heavy, steps
+from . import config, estimate, heavy, runner, steps
 from .lipsync import MODES
 from .steps.prep import describe_cap, describe_files, init_work, slug
 from .steps.timeline_step import default_plan
@@ -64,7 +65,16 @@ def cmd_init(a) -> None:
     print(w.path)
 
 
+def _use_runner(kind: str | None) -> None:
+    """Pass --runner to this process and the per-step processes; check a remote one now."""
+    if kind:
+        os.environ[runner.ENV] = kind
+    if runner.selected() == "remote":
+        runner.remote_client()
+
+
 def cmd_make(a) -> None:
+    _use_runner(a.runner)
     w = _work_for(a.target, a.name, a.mic, a.camera)
     _ensure_plan(w, a.plan, a.mascot, a.mascot_mode)
     order = steps.ORDER
@@ -90,8 +100,13 @@ def cmd_make(a) -> None:
 
 
 def cmd_step(a) -> None:
+    _use_runner(a.runner)
     w = Work(Path(a.workdir))
     steps.run_step(w, a.name, force=a.force, wait=not a.no_wait)
+
+
+def cmd_estimate(a) -> None:
+    print(estimate.report(Path(a.target).expanduser(), a.coverage))
 
 
 def cmd_status(a) -> None:
@@ -182,7 +197,25 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--until", choices=steps.ORDER, help="stop after this step")
     s.add_argument("--only", help="comma-separated steps to run")
     s.add_argument("--force", help="comma-separated steps to redo even if done ('all' for every step)")
+    s.add_argument(
+        "--runner",
+        choices=runner.RUNNERS,
+        help="where face-copy (LivePortrait) animation runs: here (default) or a remote GPU worker (docs/cloud.md)",
+    )
     s.set_defaults(fn=cmd_make)
+
+    s = sub.add_parser(
+        "estimate",
+        help="time and cost of a recording here, on a rented GPU and as a hosted service, before it runs",
+    )
+    s.add_argument("target", help="a Cap recording folder, a studio work folder or a video file")
+    s.add_argument(
+        "--coverage",
+        type=float,
+        default=None,
+        help="share of the video with the mascot on screen, 0..1 (default: from the plan, else 1)",
+    )
+    s.set_defaults(fn=cmd_estimate)
 
     s = sub.add_parser("init", help="create a work folder for a recording without running anything")
     s.add_argument("target", nargs="?", default="")
@@ -201,6 +234,11 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--force", action="store_true")
     s.add_argument(
         "--no-wait", action="store_true", help="fail instead of waiting for memory or the heavy lock"
+    )
+    s.add_argument(
+        "--runner",
+        choices=runner.RUNNERS,
+        help="where face-copy (LivePortrait) animation runs: here (default) or a remote GPU worker (docs/cloud.md)",
     )
     s.set_defaults(fn=cmd_step)
 

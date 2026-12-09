@@ -16,7 +16,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .. import heavy
+from .. import heavy, runner
 from ..workdir import Work, fingerprint, write_json
 
 
@@ -34,6 +34,9 @@ class Step:
     enabled: Callable[[Work], bool] = lambda w: True
     # Drops the step's own resume caches; `--force` calls it so a forced step starts from scratch.
     clean: Callable[[Work], None] = lambda w: None
+    # With --runner remote, whether this work folder's run of an offloaded step really happens
+    # elsewhere (the mascot's lip-sync mode always runs here, so it still takes the heavy slot).
+    runs_remote: Callable[[Work], bool] = lambda w: True
 
 
 REGISTRY: dict[str, Step] = {}
@@ -123,7 +126,7 @@ def run_step(work: Work, name: str, force: bool = False, wait: bool = True) -> d
     free_before = heavy.free_memory_percent()
     t0 = time.monotonic()
     print(f"[studio] {name}: {step.summary}", file=sys.stderr, flush=True)
-    if step.heavy:
+    if step.heavy and not (runner.offloads(name) and step.runs_remote(work)):
         with heavy.heavy_slot(name, need_gb(step, work), wait=wait):
             t0 = time.monotonic()  # time the work, not the wait
             step.run(work)

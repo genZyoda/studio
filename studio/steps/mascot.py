@@ -31,7 +31,7 @@ import os
 import shutil
 from pathlib import Path
 
-from .. import config, heavy, media
+from .. import config, heavy, media, runner
 from .. import lipsync as lipsync_rules
 from ..lipsync import MODES
 from ..media import cfr_chain as _cfr_chain
@@ -285,7 +285,8 @@ def _run(w: Work) -> None:
 
 def _run_liveportrait(w: Work, st: dict, tl: dict) -> None:
     t = config.tools()
-    if not (t.liveportrait_dir and t.liveportrait_python):
+    remote = runner.selected() == "remote"
+    if not remote and not (t.liveportrait_dir and t.liveportrait_python):
         raise SystemExit(
             "mascot needs LivePortrait: set STUDIO_LIVEPORTRAIT_DIR and STUDIO_LIVEPORTRAIT_PYTHON"
         )
@@ -305,8 +306,13 @@ def _run_liveportrait(w: Work, st: dict, tl: dict) -> None:
         _driving_clip(w, c, drv, st)
         jobs.append({"driving": str(drv), "output": str(mdir / "chunks" / f"{cid}.mp4")})
 
-    # 2. One LivePortrait process, model loaded once, chunks in sequence.
-    if any(not Path(j["output"]).exists() for j in jobs):
+    # 2. One LivePortrait process, model loaded once, chunks in sequence: here, or on the
+    #    remote worker with --runner remote (only the driving clips and the image go up).
+    if remote:
+        runner.liveportrait_remote(
+            {"source": st["image"], "options": st["liveportrait"], "jobs": jobs}, runner.remote_client()
+        )
+    elif any(not Path(j["output"]).exists() for j in jobs):
         spec = mdir / "lp-jobs.json"
         write_json(spec, {"source": st["image"], "options": st["liveportrait"], "jobs": jobs})
         env = {
@@ -419,5 +425,6 @@ register(
         # --force: read the audio again too (the mascot's own mouth set stays; it is remade
         # whenever its images or poses change)
         clean=lambda w: shutil.rmtree(w / "mascot" / "cues", ignore_errors=True),
+        runs_remote=lambda w: mascot_mode(w) == "liveportrait",
     )
 )
