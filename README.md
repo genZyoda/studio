@@ -63,10 +63,22 @@ finished steps are skipped, and only what depends on a change runs again.
   `studio make`. The plan request tells the agent too. `--mascot`, `--no-mascot`, `STUDIO_MASCOT`,
   or a mascot the plan names still wins. A recording without a camera track gets no bubble, and
   the render says why.
-- **Review privacy**: `studio review <workdir>` opens the report. Red flags (keys, emails, IDs,
-  phone numbers) are blurred automatically; undo any of them. Amber flags (addresses, private
-  URLs, billing screens, your own private terms) are blurred unless you choose "Leave it".
-  Choices save to `privacy/decisions.json`; the next `studio make` re-renders with them.
+- **Review it**: `studio review <workdir>` opens one local page with everything the video needs
+  from you. At the top, **Needs you** lists the open decisions and checks, each one a click away
+  from its moment in the video: privacy flags not reviewed yet, moments a planner or agent marked
+  "listen to this" or "check before posting", which edit to ship and which thumbnail to use. Below
+  it are the video (chapters, captions, and a strip marking the flags and checks), a side-by-side
+  comparison of the candidate edits (`plan/edit.json`, `plan/auto.json`, ...), the clips in 16:9
+  and 9:16 with keep/drop, the thumbnails, the upload kit with copy buttons, the privacy report and
+  the run's time and memory. Every choice saves to `review/decisions.json`, and the next
+  `studio make` applies it: the picked edit renders, dropped clips aren't cut, the picked thumbnail
+  goes in the kit as `kit/thumbnail.jpg`, blur boxes you draw join the manual blurs. Red privacy
+  flags (keys, emails, IDs, phone numbers) are blurred automatically; undo any of them. Amber flags
+  (addresses, private URLs, billing screens, your own private terms) are blurred unless you choose
+  "Leave it". `studio make` ends with a short summary (how many things need you, the review
+  command, the video's path) that an agent can paste as its whole status message;
+  `studio review <workdir> --summary` prints it any time. `review/index.html` is the same page as
+  a plain file, read-only. See [docs/review.md](docs/review.md).
 - **Run one step**: `studio step <name> <workdir>`. **See progress**: `studio status <workdir>`.
   **See time and memory per step**: `studio metrics <workdir>`.
 - **Mascots**: `studio mascots` lists them; `studio mascots --add <name> --image open-mouth.png

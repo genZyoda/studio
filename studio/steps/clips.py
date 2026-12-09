@@ -3,16 +3,23 @@
 Each clip in plan.clips names its moment in SOURCE seconds (so it survives re-cuts):
   {"name": "teaser", "source_in": 640.0, "source_out": 655.0, "part": "body",
    "post": "suggested post text", "vertical": true}
+
+A clip dropped on the review page is not cut: its files move to clips/dropped/ (and come back,
+without re-encoding, if it is kept again). A clip whose moment, captions and source video haven't
+changed is reused rather than encoded again.
 """
 
 from __future__ import annotations
 
+import json
 import re
+import shutil
 
 from .. import heavy, media
+from ..decisions import dropped_clips
 from ..subtitles import corrected, cues, to_ass
 from ..timeline import map_range, program_words, segments, words_from_whisper
-from ..workdir import Work, read_json, write_json
+from ..workdir import Work, file_fingerprint, fingerprint, read_json, write_json
 from . import Step, register
 from .captions import replacements
 from .render import FPS, _mask, _part_spans, bubble_geometry, build_graph, privacy_boxes
@@ -32,12 +39,36 @@ SCREEN_Y = FACE_Y + FACE_H + 40
 CAPTION_MARGIN = 430
 
 
-def _clips(w: Work) -> list[dict]:
+def _all_clips(w: Work) -> list[dict]:
     return list(w.plan.get("clips") or [])
 
 
-def _name(c: dict, i: int) -> str:
-    return re.sub(r"[^a-z0-9]+", "-", str(c.get("name") or f"clip{i + 1}").lower()).strip("-")
+def _clips(w: Work) -> list[tuple[int, dict]]:
+    """(index in the plan, clip) for every clip not dropped on the review page."""
+    dropped = dropped_clips(w)
+    return [(i, c) for i, c in enumerate(_all_clips(w)) if c_name(c, i) not in dropped]
+
+
+def c_name(c: dict, i: int) -> str:
+    name = re.sub(r"[^a-z0-9]+", "-", str(c.get("name") or "").lower()).strip("-")[:300].strip("-")
+    return name or f"clip{i + 1}"
+
+
+_name = c_name
+
+
+def _files(cdir, name: str) -> list:
+    return [cdir / f"{name}-{shape}.{ext}" for shape in ("16x9", "9x16") for ext in ("mp4", "ass")]
+
+
+def _park(cdir, names: set[str]) -> None:
+    """Move the files of clips no longer cut to clips/dropped/ (kept, so a change of mind is free)."""
+    park = cdir / "dropped"
+    for name in names:
+        for f in _files(cdir, name):
+            if f.exists():
+                park.mkdir(exist_ok=True)
+                f.replace(park / f.name)
 
 
 def _first_part(tl: dict, a: float, b: float) -> str | None:
@@ -146,8 +177,13 @@ def _run(w: Work) -> None:
     cdir.mkdir(parents=True, exist_ok=True)
     burned = render_settings(w)["burn_captions"]  # the master already carries captions
     vertical_cam = camera_vertical(w)
+    try:
+        before = {c["name"]: c for c in read_json(cdir / "clips.json")["clips"]}
+    except (FileNotFoundError, ValueError, KeyError, TypeError):
+        before = {}
+    video_fp = file_fingerprint(video)
     index = []
-    for i, c in enumerate(_clips(w)):
+    for i, c in _clips(w):
         name = _name(c, i)
         part = c.get("part") or _first_part(tl, float(c["source_in"]), float(c["source_out"]))
         spans = map_range(tl, float(c["source_in"]), float(c["source_out"]), part)
@@ -161,6 +197,29 @@ def _run(w: Work) -> None:
             a, b = round(a * FPS) / FPS, round(b * FPS) / FPS
         clip_words = [x for x in words if x.start >= a - 0.05 and x.end <= b + 0.05]
         cs = corrected(cues(clip_words, max_chars=28, max_dur=2.4), replacements(w))
+        key = fingerprint(
+            [],
+            {
+                "video": video_fp,
+                "a": round(a, 3),
+                "b": round(b, 3),
+                "vertical": c.get("vertical", True),
+                "burned": burned,
+                "cues": json.dumps([(x.start, x.end, x.text) for x in cs]),
+                **({"layout": "camera-above-4x3"} if vertical_cam else {}),
+            },
+        )
+        old = before.get(name)
+        if old and old.get("key") == key:
+            for f in old.get("files") or []:
+                parked = cdir / "dropped" / f
+                if not (cdir / f).exists() and parked.exists():
+                    shutil.move(str(parked), cdir / f)
+            files = old.get("files") or []
+            if files and all((cdir / f).exists() for f in files):
+                index.append({**old, "post": c.get("post", "")})
+                print(f"[studio] clips: {name} unchanged, reused")
+                continue
         ass_h = cdir / f"{name}-16x9.ass"
         ass_h.write_text(to_ass(cs, 1920, 1080, font_size=64, offset=a))
         out_h = cdir / f"{name}-16x9.mp4"
@@ -196,6 +255,7 @@ def _run(w: Work) -> None:
             "seconds": round(b - a, 1),
             "post": c.get("post", ""),
             "files": [out_h.name],
+            "key": key,
         }
         if c.get("vertical", True) and vertical_cam:
             ass_v = cdir / f"{name}-9x16.ass"
@@ -240,6 +300,7 @@ def _run(w: Work) -> None:
             )
             item["files"].append(out_v.name)
         index.append(item)
+    _park(cdir, {_name(c, i) for i, c in enumerate(_all_clips(w))} - {x["name"] for x in index})
     write_json(cdir / "clips.json", {"clips": index})
 
 
@@ -255,7 +316,7 @@ register(
         ],
         outputs=lambda w: [w / "clips" / "clips.json"],
         params=lambda w: {
-            "clips": _clips(w),
+            "clips": [c for _i, c in _clips(w)],
             "burned": render_settings(w)["burn_captions"],
             "replace": replacements(w),
             # Only when it applies, so clips without the camera layout keep their fingerprint.
@@ -263,6 +324,6 @@ register(
         },
         heavy=True,
         need_gb=2.0,
-        enabled=lambda w: bool(_clips(w)),
+        enabled=lambda w: bool(_all_clips(w)),
     )
 )

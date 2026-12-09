@@ -1,12 +1,17 @@
 """kit: the upload kit (titles, description with chapters, tags, clip posts, files) as Markdown.
 
-Studio never uploads or posts anything; the kit is for a person to use.
+Studio never uploads or posts anything; the kit is for a person to use. Next to upload-kit.md it
+writes kit.json (the same, structured, for the review page) and, once a thumbnail is picked on the
+review page, kit/thumbnail.jpg.
 """
 
 from __future__ import annotations
 
+import shutil
+
+from ..decisions import chosen_thumbnail
 from ..timeline import fmt_clock, to_program
-from ..workdir import Work, read_json
+from ..workdir import Work, read_json, write_json
 from . import Step, register
 from .render import _settings as render_settings
 
@@ -64,14 +69,25 @@ def _run(w: Work) -> None:
             ]
             if c.get("post"):
                 lines += ["```", c["post"], "```", ""]
-    thumbs = w / "thumbs" / "thumbnails.json"
-    if thumbs.exists():
+    thumbs_doc = w / "thumbs" / "thumbnails.json"
+    thumbs = read_json(thumbs_doc)["thumbnails"] if thumbs_doc.exists() else []
+    picked = chosen_thumbnail(w, thumbs)
+    kit_thumb = w / "kit" / "thumbnail.jpg"
+    if picked:
+        kit_thumb.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(w / "thumbs" / picked["file"], kit_thumb)
+        lines += [
+            "## Thumbnail",
+            "",
+            f"`kit/thumbnail.jpg` (picked on the review page: `thumbs/{picked['file']}`"
+            + (f', "{picked["text"]}")' if picked.get("text") else ")"),
+            "",
+        ]
+    elif thumbs:
+        kit_thumb.unlink(missing_ok=True)
         lines += (
-            ["## Thumbnails", ""]
-            + [
-                f"- `thumbs/{t['file']}` {t.get('text') or ''}".rstrip()
-                for t in read_json(thumbs)["thumbnails"]
-            ]
+            ["## Thumbnails (none picked yet: pick one in `studio review`)", ""]
+            + [f"- `thumbs/{t['file']}` {t.get('text') or ''}".rstrip() for t in thumbs]
             + [""]
         )
     if plan.get("tweets"):
@@ -81,6 +97,28 @@ def _run(w: Work) -> None:
     out = w / "kit" / "upload-kit.md"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("\n".join(lines))
+    write_json(
+        w / "kit" / "kit.json",
+        {
+            "title": plan.get("title") or "",
+            "titles": list(yt.get("titles") or []),
+            "description": desc,
+            "chapters": [{"t": round(p, 2), "title": t} for p, t in ch],
+            "tags": list(yt.get("tags") or []),
+            "posts": [t if isinstance(t, str) else t.get("text", "") for t in plan.get("tweets") or []],
+            "thumbnail": picked["file"] if picked else None,
+            "video": f"out/{video}",
+            "duration": tl["duration"],
+        },
+    )
+
+
+def _params(w: Work) -> dict | None:
+    """Only the picked thumbnail, and only once there is one (so other review choices, and work
+    folders from before the review page, leave the kit as it is)."""
+    doc = w / "thumbs" / "thumbnails.json"
+    picked = chosen_thumbnail(w, read_json(doc)["thumbnails"]) if doc.exists() else None
+    return {"thumbnail": picked} if picked else None
 
 
 register(
@@ -90,10 +128,11 @@ register(
         run=_run,
         inputs=lambda w: [w / "cut" / "timeline.json"],
         optional_inputs=lambda w: [
-            w / "plan" / "edit.json",
+            w.plan_path,
             w / "clips" / "clips.json",
             w / "thumbs" / "thumbnails.json",
         ],
         outputs=lambda w: [w / "kit" / "upload-kit.md"],
+        params=_params,
     )
 )

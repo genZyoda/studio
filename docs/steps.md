@@ -18,7 +18,9 @@ studio status <workdir>               # done / stale / todo for every step
   source.json                 what the recording is made of (studio init)
   plan/edit.json              the editorial plan (a person or an agent writes it; see plan-format.md)
   plan/request/               what the planning agent reads (`studio plan`; see planning.md)
-  privacy/decisions.json      the owner's privacy choices (the review page writes it)
+  review/decisions.json       the owner's choices on the review page (docs/review.md)
+  review/notes.json           checks an agent wants the owner to look at (docs/review.md)
+  privacy/decisions.json      the privacy choices the render reads (kept in step with review/decisions.json)
   audio/  transcript/  cut/  captions/  privacy/  mascot/  render/  out/  clips/  thumbs/  kit/
   metrics/<step>.json         time and peak memory of each run of a step
   logs/<step>.log             every tool's stderr

@@ -9,11 +9,11 @@ import shutil
 import sys
 from pathlib import Path
 
-from . import config, estimate, heavy, presenter, runner, steps
+from . import config, decisions, estimate, heavy, presenter, runner, steps
 from .lipsync import MODES
 from .steps.prep import describe_cap, describe_files, init_work, slug
 from .steps.timeline_step import default_plan
-from .workdir import Work, read_json, write_json
+from .workdir import Work, merge_owner_settings, read_json, write_json
 
 
 def _work_for(target: str, name: str | None, mic: str | None = None, camera: str | None = None) -> Work:
@@ -46,6 +46,13 @@ def _ensure_plan(
             f"[studio] for an edited cut, have an agent plan it first: studio plan {w.path}",
             file=sys.stderr,
         )
+    if plan_file and w.plan_name != "edit":
+        print(
+            f"[studio] note: the review page picked plan/{w.plan_name}.json, so that plan renders, "
+            f"not {dest.name}; pick the edit again with: studio review {w.path}",
+            file=sys.stderr,
+        )
+    dest = w.plan_path  # mascot options change the plan that renders
     if no_mascot:
         if mascot or mode:
             raise SystemExit("--no-mascot can't be combined with --mascot or --mascot-mode")
@@ -97,20 +104,20 @@ def cmd_make(a) -> None:
     if a.until:
         order = order[: order.index(a.until) + 1]
     force = set((a.force or "").split(",")) - {""}
+    decisions.sync_privacy(w)  # the render reads privacy/decisions.json
     results = []
     for name in order:
         m = steps.run_isolated(w, name, force=name in force or "all" in force)
         if m:
             results.append(m)
     _print_metrics(w, order)
-    out = w / "out"
+    from .review_page import summary, try_write_static
+
+    page, model = try_write_static(w)
     print(f"\nWork folder: {w.path}")
-    for p in sorted(out.glob("*.mp4")) if out.exists() else []:
-        print(f"Video: {p}")
-    if (w / "privacy" / "report.html").exists():
-        print(f"Privacy report: {w / 'privacy' / 'report.html'}  (review with: studio review {w.path})")
-    if (w / "kit" / "upload-kit.md").exists():
-        print(f"Upload kit: {w / 'kit' / 'upload-kit.md'}")
+    if page:
+        print(f"Review page (read-only as a file): {page}")
+    print("\n" + (summary(w, model) if model else f"Review: studio review {w.path}"))
 
 
 def cmd_step(a) -> None:
@@ -120,27 +127,43 @@ def cmd_step(a) -> None:
 
 
 PLANNERS = ("agent", "api")
-# Settings the owner (or studio) set that are not editorial: a checked draft keeps them from the
-# current plan unless it sets them itself, so manual blurs or an output name are never dropped.
-OWNER_KEYS = ("privacy", "output", "captions", "transcribe", "look", "camera", "tighten")
 
 
 def _keep_owner_settings(plan: dict, current: dict) -> dict:
-    out = dict(plan)
-    for key in OWNER_KEYS:
-        if key in current and key not in plan:
-            out[key] = current[key]
-            print(f"note: kept {key} from the current plan")
-    cm, pm = current.get("mascot"), plan.get("mascot")
-    if pm is None and cm is not None:
-        out["mascot"] = cm
-        print("note: kept mascot from the current plan")
-    elif isinstance(pm, dict) and isinstance(cm, dict):
-        extra = {k: v for k, v in cm.items() if k not in pm and k not in ("name", "parts", "why")}
-        if extra:
-            out["mascot"] = {**pm, **extra}
-            print(f"note: kept mascot settings {', '.join(sorted(extra))} from the current plan")
+    notes: list[str] = []
+    out = merge_owner_settings(plan, current, notes)
+    for n in notes:
+        print(f"note: {n}")
     return out
+
+
+def _review_notes(w: Work, plan: dict, out: Path) -> None:
+    """What the owner already decided on the review page, and how it applies to this plan."""
+    from .steps.clips import c_name
+
+    dec = decisions.load(w)
+    if out.parent == w / "plan" and out.stem != w.plan_name:
+        print(
+            f"review: the review page picked plan/{w.plan_name}.json, so that plan renders, not "
+            f"{out.name}; pick this one in: studio review {w.path}"
+        )
+    if out != w.plan_path:
+        return
+    names = {c_name(c, i) for i, c in enumerate(plan.get("clips") or []) if isinstance(c, dict)}
+    for name, state in sorted((dec.get("clips") or {}).items()):
+        if state == "drop":
+            print(
+                f"review: clip {name!r} stays dropped"
+                if name in names
+                else f"review: clip {name!r} was dropped, and this plan has no clip by that name"
+            )
+    if dec.get("thumbnail"):
+        print("review: the picked thumbnail stays picked if this plan still makes the same picture")
+    if dec.get("privacy") or dec.get("blurs"):
+        print(
+            f"review: {len(dec.get('privacy') or {})} privacy choice(s) and "
+            f"{len(dec.get('blurs') or [])} drawn blur(s) still apply"
+        )
 
 
 def _words(w: Work) -> list:
@@ -221,7 +244,8 @@ def cmd_plan(a) -> None:
             f"{len(plan.get('cuts') or [])} cuts, {len(plan.get('clips') or [])} clips, "
             f"{len(plan.get('chapters') or [])} chapters -> {out}"
         )
-        if out == w / "plan" / "edit.json":
+        _review_notes(w, plan, out)
+        if out == w.plan_path:
             print(f"render it with: studio make {w.path}")
         return
     if a.planner == "api":
@@ -308,11 +332,19 @@ def cmd_metrics(a) -> None:
 def cmd_review(a) -> None:
     from .report import write_report
     from .review import serve
+    from .review_page import build, summary, write_static
 
-    w = Work(Path(a.workdir))
-    if not (w / "privacy" / "flags.json").exists():
-        raise SystemExit("no privacy scan yet: run `studio step privacy-scan <workdir>` first")
-    write_report(w)
+    w = Work(Path(a.workdir).expanduser())
+    if not (w / "source.json").exists():
+        raise SystemExit(f"{a.workdir}: not a studio work folder")
+    if (w / "privacy" / "flags.json").exists():
+        write_report(w)
+    decisions.sync_privacy(w)
+    m = build(w)
+    write_static(w, m)
+    print(summary(w, m))
+    if a.summary:
+        return
     serve(w, a.port, open_browser=not a.no_open)
 
 
@@ -453,10 +485,20 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("workdir")
     s.set_defaults(fn=cmd_metrics)
 
-    s = sub.add_parser("review", help="open the privacy report; choices save for the next render")
+    s = sub.add_parser(
+        "review",
+        help="open the review page (what needs you, the video, edits, clips, thumbnails, kit, privacy)",
+        description=(
+            "Serve the review page on 127.0.0.1. Choices save to review/decisions.json and the next "
+            "`studio make` applies them. See docs/review.md."
+        ),
+    )
     s.add_argument("workdir")
     s.add_argument("--port", type=int, default=0)
-    s.add_argument("--no-open", action="store_true")
+    s.add_argument("--no-open", action="store_true", help="don't open the browser")
+    s.add_argument(
+        "--summary", action="store_true", help="print what needs you (and the page's paths) and exit"
+    )
     s.set_defaults(fn=cmd_review)
 
     s = sub.add_parser("steps", help="list the steps")

@@ -164,7 +164,7 @@ def test_review_server_needs_the_token_everywhere_and_its_own_host(review_server
     assert _get(port, "/")[0] == 403
     assert _get(port, f"/?token={token}", host=f"evil.example:{port}")[0] == 403
     status, cookie, body = _get(port, f"/?token={token}")
-    assert status == 200 and b"report" in body and "HttpOnly" in cookie and "SameSite=Strict" in cookie
+    assert status == 200 and b"Needs you" in body and "HttpOnly" in cookie and "SameSite=Strict" in cookie
     jar = cookie.split(";")[0]
     status, _, body = _get(port, "/media/screen", headers={"Cookie": jar, "Range": "bytes=-10"})
     assert status == 206 and len(body) == 10

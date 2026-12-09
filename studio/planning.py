@@ -48,6 +48,30 @@ PLAN_SCHEMA: dict = {
             "type": "string",
             "description": "two or three sentences: what the video is and who it is for",
         },
+        "checks": {
+            "type": "array",
+            "description": (
+                "moments the owner should look at or listen to before posting; they show at the top "
+                "of the review page"
+            ),
+            "items": {
+                "type": "object",
+                "required": ["kind", "source_in", "note"],
+                "properties": {
+                    "kind": {"enum": ["listen", "check", "privacy"]},
+                    "source_in": {"type": "number"},
+                    "source_out": {"type": "number"},
+                    "note": {"type": "string", "description": "what to look or listen for, in a sentence"},
+                    "box": {
+                        "type": "array",
+                        "items": {"type": "number"},
+                        "minItems": 4,
+                        "maxItems": 4,
+                        "description": "privacy only: [x0, y0, x1, y1] in screen pixels to suggest a blur",
+                    },
+                },
+            },
+        },
         "program": {
             "type": "array",
             "minItems": 1,
@@ -288,6 +312,10 @@ def request_markdown(
             f"{'The camera fills the bubble wherever the mascot is not shown' if has_camera else 'This recording has no camera, so where the mascot is not shown the bubble is empty'}. "
             f"Mascots available: {mascot_line}."
         ),
+        "- **Checks for the owner** (`checks`): moments the owner should look at or listen to before posting, "
+        "each with `kind` (`listen` for wording or claims to hear, `check` for anything to verify, `privacy` "
+        "for something personal on screen that isn't blurred), `source_in`/`source_out` and a one-sentence "
+        "`note`. They head the owner's review page; leave them out when nothing needs a second look.",
         "",
         'Keep `tighten` on (it removes short silences and "um"s by itself); your cuts are the editorial ones.',
         "",
@@ -660,6 +688,20 @@ def check_plan(
     for key in ("tweets",):
         if key in plan and (not isinstance(plan[key], list)):
             errors.append(f"{key}: must be a list")
+    if "checks" in plan:
+        from .decisions import normalize_check
+
+        if not isinstance(plan["checks"], list):
+            errors.append("checks: must be a list")
+        else:
+            fixed = []
+            for j, c in enumerate(plan["checks"]):
+                n, why = normalize_check(c, duration)
+                if n is None:
+                    errors.append(f"checks[{j}]: {why}")
+                else:
+                    fixed.append(n)
+            plan["checks"] = fixed
     return plan, errors, notes
 
 

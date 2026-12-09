@@ -53,6 +53,12 @@ Without a plan, `studio make` writes a default one: the whole recording, tighten
   "thumbnails": [{"source_time": 650.0, "part": "body", "text": "Short line", "why": "the dashboard, full screen"}],
 
   "youtube": {"titles": ["..."], "description": "...", "tags": ["..."]},
+
+  "checks": [
+    {"kind": "listen", "source_in": 640.0, "source_out": 652.0, "note": "Is the number in this sentence right?"},
+    {"kind": "privacy", "source_in": 300.0, "source_out": 318.0, "note": "An account page is on screen",
+     "box": [0, 60, 600, 700]}
+  ],
   "tweets": ["draft one", "draft two"],
 
   "transcribe": {"model": "mlx-community/whisper-large-v3-turbo", "language": "en"}
@@ -108,3 +114,12 @@ Without a plan, `studio make` writes a default one: the whole recording, tighten
   for the person reviewing the picks; the render uses the times, `post` goes in the upload kit.
 - **part** on clips, chapters and thumbnails picks which use of a moment you mean when the
   same source seconds appear in two parts.
+
+## checks
+
+Moments the owner should look at before posting. Each shows in the **Needs you** list at the top
+of the review page (`studio review`), with a button that plays it. `kind` is `listen` (hear the
+wording), `check` (look before posting) or `privacy` (something on screen that may need a blur;
+`box`, in screen pixels, suggests one). `source_out` defaults to six seconds after `source_in`.
+An agent can also add checks after a plan is made, in `review/notes.json` (see
+[review.md](review.md)).
