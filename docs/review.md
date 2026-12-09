@@ -78,7 +78,7 @@ every card and clip (prefilled with that moment's time). Each message saves to
 ```
 
 `studio review <workdir> --summary` (and the end of `studio make`) lists the new ones for the
-agent; `studio review <workdir> --handled <id>...` marks the ones it listed as picked up (no ids: every new one). Nothing is sent anywhere: the file
+agent; `studio review <workdir> --handled <id>...` marks the ones it listed as picked up (`all` for every new one). Nothing is sent anywhere: the file
 is the hand-off.
 
 ## Decisions: `review/decisions.json`

@@ -127,6 +127,19 @@ def _pid_alive(pid: int) -> bool:
     return True
 
 
+def _is_review_server(pid: int) -> bool:
+    """The pid is alive and is a `studio review` process (not a stranger that got a dead server's pid)."""
+    if not _pid_alive(pid):
+        return False
+    try:
+        cmd = subprocess.run(
+            ["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, timeout=5
+        ).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return "studio" in cmd and " review " in f" {cmd} "
+
+
 def _call(info: dict, method: str, path: str, timeout: float = 3.0) -> dict | None:
     try:
         c = http.client.HTTPConnection("127.0.0.1", int(info["port"]), timeout=timeout)
@@ -158,7 +171,7 @@ def live(w: Work) -> dict | None:
     status, v = _probe(info)
     if status == "ok" and v:
         return {**info, **v}
-    if status == "unsure" and _pid_alive(int(info["pid"])):
+    if status == "unsure" and _is_review_server(int(info["pid"])):
         return {**info, "watching": False}  # busy, not gone: never start a second one beside it
     p.unlink(missing_ok=True)
     return None
@@ -220,7 +233,9 @@ def stop(w: Work) -> bool:
         time.sleep(0.1)
     else:  # it didn't answer: the registry's own pid gets SIGTERM, which the server handles
         try:
-            if json.loads(registry(w).read_text()).get("pid") == info["pid"] and _pid_alive(int(info["pid"])):
+            if json.loads(registry(w).read_text()).get("pid") == info["pid"] and _is_review_server(
+                int(info["pid"])
+            ):
                 os.kill(int(info["pid"]), signal.SIGTERM)
         except (OSError, ValueError):
             pass

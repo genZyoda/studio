@@ -83,14 +83,19 @@ def _writing(w: Work):
 
 
 def _load_for_write(w: Work) -> list[dict]:
-    """Like load, but a file that can't be read is kept aside, not overwritten."""
+    """Like load, but a file that can't be read (or isn't shaped like requests) is kept aside, not overwritten."""
     try:
-        return _items(read_json(path(w), {}))
+        doc = read_json(path(w), {})
+        if doc == {} or (isinstance(doc, dict) and isinstance(doc.get("requests"), list)):
+            return _items(doc)
     except ValueError:
-        aside = path(w).with_name(f"requests.unreadable-{time.strftime('%Y%m%d-%H%M%S')}.json")
-        with contextlib.suppress(OSError):
-            os.replace(path(w), aside)
-        return []
+        pass
+    aside = path(w).with_name(
+        f"requests.unreadable-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}.json"
+    )
+    with contextlib.suppress(OSError):
+        os.replace(path(w), aside)
+    return []
 
 
 def _save(w: Work, items: list[dict]) -> None:

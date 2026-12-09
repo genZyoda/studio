@@ -64,6 +64,18 @@ def test_a_broken_requests_file_is_kept_aside_not_overwritten(tmp_path):
     assert owner_requests.add(w, {"text": "still works"})["text"] == "still works"
     aside = list(owner_requests.path(w).parent.glob("requests.unreadable-*.json"))
     assert len(aside) == 1 and aside[0].read_text() == "{not json"
+    owner_requests.path(w).write_text('{"requests": {"not": "a list"}}')  # valid JSON, wrong shape
+    owner_requests.add(w, {"text": "again"})
+    assert len(list(owner_requests.path(w).parent.glob("requests.unreadable-*.json"))) == 2
+
+
+def test_handled_needs_the_ids_or_all(tmp_path):
+    w = _work(tmp_path, {"edit": _plan()})
+    owner_requests.add(w, {"text": "one"})
+    with pytest.raises(SystemExit, match="ids"):
+        cli.main(["review", str(w.path), "--handled"])
+    cli.main(["review", str(w.path), "--handled", "all"])
+    assert owner_requests.open_requests(w) == []
 
 
 def test_requests_from_two_processes_are_all_kept(tmp_path):
@@ -149,10 +161,34 @@ def test_a_slow_server_is_not_mistaken_for_a_gone_one(tmp_path, monkeypatch):
     reg.parent.mkdir(parents=True)
     reg.write_text(json.dumps({"pid": os.getpid(), "port": 9, "token": "t"}))
     monkeypatch.setattr(autoreview, "_probe", lambda info: ("unsure", None))
+    monkeypatch.setattr(autoreview, "_is_review_server", lambda pid: pid == os.getpid())
     info = autoreview.live(w)
     assert info and info["watching"] is False and reg.exists()  # kept: no second server beside it
     monkeypatch.setattr(autoreview, "_probe", lambda info: ("gone", None))
     assert autoreview.live(w) is None and not reg.exists()
+
+
+def test_a_pid_that_is_not_a_review_server_is_never_signalled(tmp_path, monkeypatch):
+    w = _work(tmp_path, {"edit": _plan()})
+    stranger = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        assert not autoreview._is_review_server(stranger.pid)
+        reg = autoreview.registry(w)
+        reg.parent.mkdir(parents=True)
+        reg.write_text(json.dumps({"pid": stranger.pid, "port": 9, "token": "t"}))
+        monkeypatch.setattr(autoreview, "_probe", lambda info: ("unsure", None))
+        assert autoreview.live(w) is None and not reg.exists()  # a stranger, not a busy server
+        killed = []
+        monkeypatch.setattr(autoreview.os, "kill", lambda pid, sig: killed.append((pid, sig)))
+        monkeypatch.setattr(autoreview, "live", lambda w: {"pid": stranger.pid, "port": 9, "token": "t"})
+        reg.write_text(json.dumps({"pid": stranger.pid, "port": 9, "token": "t"}))
+        monkeypatch.setattr(autoreview.time, "sleep", lambda s: None)
+        assert autoreview.stop(w)
+        assert not any(sig == autoreview.signal.SIGTERM for _, sig in killed)
+    finally:
+        monkeypatch.undo()  # os.kill and time.sleep back, to end the stranger
+        stranger.kill()
+        stranger.wait()
 
 
 def test_a_stale_registry_is_dropped(tmp_path):

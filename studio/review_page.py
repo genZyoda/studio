@@ -13,6 +13,7 @@ from __future__ import annotations
 import html
 import json
 import re
+import shlex
 import sys
 from pathlib import Path
 
@@ -390,8 +391,8 @@ def summary(w: Work, m: dict | None = None) -> str:
                 x for x in (fmt_clock(r["video_t"]) if r["video_t"] is not None else "", r["label"]) if x
             )
             lines.append(f"- {'[' + where + '] ' if where else ''}{r['text']}")
-        ids = " ".join(r["id"] for r in new if r["id"])
-        lines.append(f"Once you've picked them up: studio review {_shell(w.path)} --handled {ids}".rstrip())
+        ids = " ".join(shlex.quote(r["id"]) for r in new if r["id"])
+        lines.append(f"Once you've picked them up: studio review {_shell(w.path)} --handled {ids or 'all'}")
     return "\n".join(lines)
 
 

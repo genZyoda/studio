@@ -293,8 +293,9 @@ const ro=!served;
 let dec=D.decisions||{version:1};
 let REQ=D.requests||[];
 /* a list from the server can be older than one already shown: keep every request either has seen, the server's status winning */
-function mergeReq(list){if(!Array.isArray(list))return;const by=new Map(REQ.map(r=>[r.id,r]));for(const r of list)by.set(r.id,r);
-  const seen=new Set(list.map(r=>r.id));REQ=[...list,...REQ.filter(r=>!seen.has(r.id))].map(r=>by.get(r.id)).sort((a,b)=>(a.at||'').localeCompare(b.at||''))}
+const rkey=r=>r.id||('~'+r.at+'~'+r.text);
+function mergeReq(list){if(!Array.isArray(list))return;const seen=new Set(list.map(rkey));
+  REQ=[...list,...REQ.filter(r=>!seen.has(rkey(r)))].sort((a,b)=>(a.at||'').localeCompare(b.at||''))}
 const $=id=>document.getElementById(id);
 const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
 function h(tag,attrs,...kids){const e=document.createElement(tag);for(const [k,v] of Object.entries(attrs||{})){if(v==null||v===false)continue;
