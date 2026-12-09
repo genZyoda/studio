@@ -92,6 +92,46 @@ def private_terms_file() -> Path:
     return _env_path("STUDIO_PRIVATE_TERMS", HOME / ".config" / "studio" / "private-terms.txt")
 
 
+def user_config_file() -> Path:
+    """The owner's own settings for every recording, kept on their machine (never in a work folder)."""
+    return _env_path("STUDIO_CONFIG", HOME / ".config" / "studio" / "config.toml")
+
+
+# Who sits in the bubble when a plan doesn't say: the speaker's own camera, a mascot, or nobody.
+PRESENTERS = ("camera", "mascot", "none")
+
+
+@dataclass(frozen=True)
+class UserSettings:
+    default_presenter: str | None = None  # None: no preference (a plan or flag decides)
+    default_mascot: str | None = None  # the mascot `default_presenter = "mascot"` uses
+
+
+def user_settings() -> UserSettings:
+    """Read the owner's config file (TOML). A missing file means no preferences; a broken one stops
+    with the reason, so a typo never silently changes who appears in a video."""
+    import tomllib
+
+    path = user_config_file()
+    try:
+        doc = tomllib.loads(path.read_text())
+    except FileNotFoundError:
+        return UserSettings()
+    except (OSError, tomllib.TOMLDecodeError) as e:
+        raise SystemExit(f"{path}: can't read the studio config ({e})") from None
+    presenter = doc.get("default_presenter")
+    if presenter is not None and presenter not in PRESENTERS:
+        raise SystemExit(
+            f"{path}: default_presenter must be one of {', '.join(PRESENTERS)}, not {presenter!r}"
+        )
+    mascot = doc.get("default_mascot")
+    if mascot is not None and (not isinstance(mascot, str) or not mascot.strip()):
+        raise SystemExit(f"{path}: default_mascot must be a mascot's folder name")
+    if presenter == "mascot" and not mascot:
+        raise SystemExit(f'{path}: default_presenter = "mascot" needs default_mascot = "<name>"')
+    return UserSettings(default_presenter=presenter, default_mascot=mascot)
+
+
 # Memory kept free for the owner's own apps, in GB. A heavy step waits until it can start
 # without eating into this.
 RESERVE_GB = float(os.environ.get("STUDIO_RESERVE_GB", "8"))

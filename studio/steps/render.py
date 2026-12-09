@@ -43,6 +43,22 @@ def bubble(w: Work) -> str | None:
     return "camera" if _camera_available(w) else None
 
 
+def no_bubble_reason(w: Work) -> str | None:
+    """Why nobody presents from the bubble, when it is empty by accident rather than by choice."""
+    if bubble(w) or w.plan.get("camera", True) is False:
+        return None
+    cam = w.source.get("camera")
+    if not cam or not w.source.get("camera_size"):
+        why = "this recording has no camera track"
+    elif not Path(cam).exists():
+        why = f"the camera file is missing ({cam})"
+    elif (w.source.get("camera_layout") or {}).get("hidden"):
+        why = "the camera is hidden in the recording's own layout"
+    else:
+        return None
+    return f"{why}, so the video has no presenter bubble (add a mascot with --mascot NAME to have one)"
+
+
 def camera_beside_mascot(w: Work) -> bool:
     """The mascot shows on some parts only (`mascot.parts`): the camera fills the bubble on the rest."""
     parts = mascot_conf(w.plan).get("parts")
@@ -109,6 +125,7 @@ def build_graph(w: Work, tl: dict, st: dict, boxes: list[dict], card_dir: Path) 
     cam_side = None
     if st.get("camera"):
         _, _, cam_side, _ = bubble_geometry(src.get("camera_layout", {}), width, height)
+        cam_side = st.get("camera_side") or cam_side  # a vertical clip's face is sized on its own
         cw, ch = src["camera_size"]
         crop = min(int(cw), int(ch))
     for item in tl["items"]:
@@ -231,6 +248,7 @@ def _mask(w: Work, side: int, radius: int) -> Path:
     p = w / "render" / f"mask-{side}-{radius}.png"
     if p.exists():
         return p
+    p.parent.mkdir(parents=True, exist_ok=True)
     s2, r2 = side * 2, radius * 2
     expr = f"255*lte(pow(max(abs(X-W/2)-(W/2-{r2}),0),2)+pow(max(abs(Y-H/2)-(H/2-{r2}),0),2),{r2 * r2})"
     heavy.run(
@@ -250,27 +268,30 @@ def _mask(w: Work, side: int, radius: int) -> Path:
     return p
 
 
+def privacy_boxes(w: Work, st: dict) -> list[dict]:
+    """The blur boxes (screen pixels, with the source spans each is on) the owner's choices call for."""
+    flags_path = w / "privacy" / "flags.json"
+    if flags_path.exists():
+        doc = read_json(flags_path)
+        decisions = read_json(w / "privacy" / "decisions.json", {"version": 1, "flags": {}})
+        chosen = decide(doc["flags"], decisions, st["pending"])
+        return blur_boxes(chosen, st["manual"], tuple(w.source["screen_size"]))
+    if not (w.plan.get("privacy") or {}).get("skip"):
+        raise SystemExit("render: no privacy scan yet (run privacy-scan, or set plan.privacy.skip)")
+    return []
+
+
 def _run(w: Work) -> None:
     st = _settings(w)
     tl = read_json(w / "cut" / "timeline.json")
     rdir = w / "render"
     rdir.mkdir(parents=True, exist_ok=True)
 
-    flags_path = w / "privacy" / "flags.json"
-    boxes: list[dict] = []
-    if flags_path.exists():
-        doc = read_json(flags_path)
-        decisions = read_json(w / "privacy" / "decisions.json", {"version": 1, "flags": {}})
-        chosen = decide(doc["flags"], decisions, st["pending"])
-        boxes = blur_boxes(chosen, st["manual"], tuple(w.source["screen_size"]))
-    elif not (w.plan.get("privacy") or {}).get("skip"):
-        raise SystemExit("render: no privacy scan yet (run privacy-scan, or set plan.privacy.skip)")
+    boxes = privacy_boxes(w, st)
 
-    cam = w.source.get("camera")
-    if cam and not Path(cam).exists():
-        print(
-            f"[studio] render: warning: the camera file is missing ({cam}); no camera bubble", file=sys.stderr
-        )
+    reason = no_bubble_reason(w)
+    if reason:
+        print(f"[studio] render: note: {reason}", file=sys.stderr)
     inputs, graph, n_video = build_graph(w, tl, st, boxes, rdir)
     width, height = st["width"], st["height"]
     audio_idx = n_video

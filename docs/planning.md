@@ -21,7 +21,9 @@ installed (the previous `plan/edit.json`, if different, is kept as `plan/edit.pr
 Nothing is uploaded or posted at any point.
 
 Add `--no-mascot` to `studio make` (or let the plan say `"mascot": "none"`) to show the
-speaker's camera instead of a mascot.
+speaker's camera instead of a mascot. With `default_presenter` in the owner's
+`~/.config/studio/config.toml` (see the README), the request tells the agent who presents by
+default, and `--check` fills it in when the draft names no mascot.
 
 ## What the request holds
 

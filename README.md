@@ -48,7 +48,19 @@ finished steps are skipped, and only what depends on a change runs again.
 - **Or edit the video yourself** in `plan/edit.json` ([plan format](docs/plan-format.md)), or pass
   `--plan my-plan.json`. Without any plan you get the whole recording, tightened.
 - **No mascot**: `--no-mascot` (or `"mascot": "none"` in the plan) shows your own camera in the
-  bubble instead, cut on the same frames as the screen.
+  bubble instead, cut on the same frames as the screen. In vertical (9:16) clips your face sits
+  larger above the screen, clear of the screen and the captions.
+- **Your default presenter**: set it once in `~/.config/studio/config.toml` (`STUDIO_CONFIG`), on
+  your machine only:
+
+  ```toml
+  default_presenter = "camera"   # your own camera; or "mascot" (with default_mascot = "<name>"), or "none"
+  ```
+
+  New plans (`studio make` without a plan, and an agent's plan through `studio plan --check`) then
+  use it wherever they don't name a presenter, and the plan request tells the agent. `--mascot`, or
+  a mascot the plan names, still wins. A recording without a camera track gets no bubble, and the
+  render says why.
 - **Review privacy**: `studio review <workdir>` opens the report. Red flags (keys, emails, IDs,
   phone numbers) are blurred automatically; undo any of them. Amber flags (addresses, private
   URLs, billing screens, your own private terms) are blurred unless you choose "Leave it".

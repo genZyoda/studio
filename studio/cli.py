@@ -9,7 +9,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from . import config, estimate, heavy, runner, steps
+from . import config, estimate, heavy, presenter, runner, steps
 from .lipsync import MODES
 from .steps.prep import describe_cap, describe_files, init_work, slug
 from .steps.timeline_step import default_plan
@@ -40,7 +40,8 @@ def _ensure_plan(
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(plan_file, dest)
     if not dest.exists():
-        write_json(dest, default_plan(w.source["duration"]))
+        plan, _ = presenter.apply_default(default_plan(w.source["duration"]), config.user_settings())
+        write_json(dest, plan)
         print(
             f"[studio] wrote a default plan (whole recording, tightened): {dest}\n"
             f"[studio] for an edited cut, have an agent plan it first: studio plan {w.path}",
@@ -200,6 +201,9 @@ def cmd_plan(a) -> None:
             raise SystemExit(f"{len(errors)} problem(s) in {src}; fix them and check again")
         out = _in_work(w, a.out)
         plan = _keep_owner_settings(plan, read_json(w / "plan" / "edit.json", {}))
+        plan, notes = presenter.apply_default(plan, config.user_settings())
+        for n in notes:
+            print(f"note: {n}")
         kept = planning.length(planning.kept_seconds(plan, duration))
         if out.exists() and read_json(out) != plan:
             shutil.copyfile(out, out.with_suffix(".prev.json"))
@@ -246,6 +250,9 @@ def cmd_plan(a) -> None:
         frames=frames,
         draft_path=str(w / "plan" / "draft.json"),
         check_cmd=f"studio plan {w.path} --check",
+        presenter_line=presenter.request_line(
+            config.user_settings(), bool(w.source.get("camera")), _mascot_names()
+        ),
     )
     (req / "request.md").write_text(text)
     write_json(req / "schema.json", planning.PLAN_SCHEMA)
