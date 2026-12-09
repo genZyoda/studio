@@ -41,7 +41,8 @@ HEAVY_PATTERNS = (
     "ffmpeg",
     "tesseract",
 )
-EXECUTABLES = {"ffmpeg", "tesseract"}  # matched by process name; the rest are Python scripts
+EXECUTABLES = {"ffmpeg", "tesseract", "auto-editor"}  # by process name (auto-editor: also as a script)
+SCRIPTS = {"inference.py", "lp_worker", "whisper_worker", "mlx_whisper", "auto-editor"}
 
 
 def total_memory() -> int:
@@ -126,6 +127,7 @@ def other_heavy_processes() -> list[str]:
             for pid in pids:
                 if pid.isdigit() and int(pid) not in mine:
                     found.append(f"{pid} {pat}")
+        if pat not in SCRIPTS:
             continue
         out = subprocess.run(["pgrep", "-fl", pat], capture_output=True, text=True).stdout
         for line in out.splitlines():
@@ -246,7 +248,7 @@ def run(
     with open(log, "a") as err:
         err.write(f"\n$ {' '.join(str(c) for c in cmd)}\n")
         err.flush()
-        out = open(stdout, "wb") if stdout else subprocess.DEVNULL
+        out = open(stdout, "wb") if stdout else err  # progress printed to stdout lands in the log too
         try:
             # Its own process group, so stopping the step stops the tool (and anything it started)
             # instead of leaving it running outside the lock.

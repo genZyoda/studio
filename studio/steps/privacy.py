@@ -84,7 +84,15 @@ def _extract_frames(w: Work, p: dict) -> list[dict]:
     for old in fdir.glob("*.jpg"):
         old.unlink()
     log = w.log("privacy-scan")
-    vf = f"fps={p['fps']},scale={p['width']}:-2,mpdecimate=max={MAX_GAP_FRAMES},showinfo"
+    # A fixed frame size, so a recording whose size changes partway can't break the filter graph
+    # (-reinit_filter 0 keeps the frame numbering continuous for timing).
+    sw, sh = w.source["screen_size"]
+    width = int(p["width"])
+    height = max(2, round(width * sh / sw / 2) * 2)
+    vf = (
+        f"fps={p['fps']},scale={width}:{height}:force_original_aspect_ratio=decrease,"
+        f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,mpdecimate=max={MAX_GAP_FRAMES},showinfo"
+    )
     heavy.run(
         media.ff(
             "-v",

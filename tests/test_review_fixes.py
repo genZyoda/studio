@@ -301,3 +301,22 @@ steps.run_isolated(w, "kit")
     time.sleep(0.5)
     with pytest.raises(ProcessLookupError):
         os.kill(child, 0)
+
+
+def test_auto_editor_counts_as_a_binary_or_a_script(monkeypatch):
+    from studio import heavy
+
+    def fake_run(cmd, capture_output=True, text=True):
+        class R:
+            stdout = ""
+
+        r = R()
+        if cmd == ["pgrep", "-x", "auto-editor"]:
+            r.stdout = "4242\n"
+        if cmd == ["pgrep", "-fl", "auto-editor"]:
+            r.stdout = "4243 /opt/x/venv/bin/python3.12 /opt/x/venv/bin/auto-editor a.wav\n"
+        return r
+
+    monkeypatch.setattr(heavy.subprocess, "run", fake_run)
+    found = heavy.other_heavy_processes()
+    assert "4242 auto-editor" in found and any(f.startswith("4243 ") for f in found)
