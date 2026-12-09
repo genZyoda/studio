@@ -41,11 +41,11 @@ def valid_path(path: object) -> bool:
     if not isinstance(path, str) or not path or len(path) > 512:
         return False
     parts = path.split("/")
-    return len(parts) <= MAX_DEPTH and all(_NAME.match(p) and ".." not in p for p in parts)
+    return len(parts) <= MAX_DEPTH and all(_NAME.fullmatch(p) and ".." not in p for p in parts)
 
 
 def valid_job_id(job_id: object) -> bool:
-    return isinstance(job_id, str) and bool(_JOB_ID.match(job_id))
+    return isinstance(job_id, str) and bool(_JOB_ID.fullmatch(job_id))
 
 
 def sha256_file(path: Path) -> str:

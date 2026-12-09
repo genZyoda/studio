@@ -122,8 +122,8 @@ A worked example: 25 minutes, hosted, lip-sync, on Cloudflare Containers.
 
 What this shows:
 - **Rendering, not the mascot, is now the biggest cost** on the default path. Faster encode settings, or rendering clips at lower resolution, move the total more than anything else.
-- **Per-second billing beats hourly for short jobs.** Hetzner's hourly VM is the cheapest per hour but bills a full hour, so it only comes close on videos of an hour or more.
-- **Face-copy roughly doubles the cost** and adds 10–30 minutes, even on the fastest GPU.
+- **Per-second billing beats hourly for short jobs.** Hetzner's hourly VM is the cheapest per hour but bills a full hour per job: it costs about the same as Cloudflare at 25 minutes, less from about half an hour on, and only overtakes Modal CPU past about 90 minutes.
+- **Face-copy roughly doubles the cost** and adds 5–28 minutes (10- to 60-minute videos), even on the fastest GPU.
 
 ### Costs other than compute, per video
 
@@ -157,7 +157,7 @@ Storage and transfer are rounding errors. Card fees are the largest cost after c
 ### 2. Build our own
 
 - **A small always-on CPU box** (a mini PC, ~$300–600 once, estimated) could run the hosted service's default path for many customers: lip-sync needs no GPU. But a box at home or a monthly dedicated server is a flat cost whether there is one video or a hundred. That is the opposite of "each customer covers their own compute", and it brings upkeep (OS, uptime, network). **Not worth it until a service keeps it busy most of the day.**
-- **A used RTX 3090 or 4090 desktop for face-copy**: ~$1,200–2,500 once (estimated). Against ~$4–7 a month of serverless GPU at the owner's volume, it would take decades to pay back.
+- **A used RTX 3090 or 4090 desktop for face-copy**: ~$1,200–2,500 once (estimated). Against ~$3.40–7.30 a month of serverless GPU at the owner's volume, it would take decades to pay back.
 - Either becomes interesting only at steady volume. Then an owned or reserved machine is the cheapest per minute, with serverless covering the peaks. Same runner, different URL.
 
 ### 3. Paid, on demand, per second
@@ -225,7 +225,9 @@ DELETE /v1/jobs/{id}                  stops the job if it is running and deletes
 
 - Auth is `Authorization: Bearer <token>`. The endpoint and token come from `STUDIO_REMOTE_URL` and `STUDIO_REMOTE_TOKEN`, or the Keychain, never from files in the repo. Plain `http://` is refused except to this machine.
 - Files stream in 1 MB chunks and are checksummed both ways. Paths are relative, plain segments only, so neither side can write outside its job folder.
-- A failed, timed-out or interrupted run sends DELETE, which cancels the remote work (Modal's call is cancelled; the worker's step stops at its next check) and removes the job, including anything the step writes after the delete. The server also sweeps any job older than a day, for a client that never got to send DELETE. The step then simply reruns, skipping chunks already finished locally.
+- A failed, timed-out or interrupted run sends DELETE. The server removes the job and stops the work: it cancels the provider's call (Modal), and the step checks for the delete every few seconds and kills LivePortrait. Whatever the step writes after the delete is removed when it ends, however it ends.
+- On a shared volume (Modal) the worker sees the delete only once it can reload the volume, so on Modal the reliable parts are the cancelled call and the check when the step ends. The backstop everywhere is the sweep: any job older than a day is removed every hour (a timer in `serve()`, a schedule in the Modal app), by the creation time recorded in the job, for a client that never got to send DELETE.
+- The step then simply reruns, skipping chunks already finished locally.
 - `studio/remote/server.py` is the reference server. It keeps its state on disk, so a web front and a GPU worker can share a volume. The tests run the real client against it over HTTP with a fake LivePortrait step. `studio/remote/modal_app.py` wraps the same store for Modal and is not deployed.
 
 ## The multi-user service (design only)

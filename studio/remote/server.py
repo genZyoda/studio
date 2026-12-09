@@ -29,6 +29,8 @@ MAX_JSON_BYTES = 1024 * 1024
 # nothing is still waiting on them. The backstop for a client that never sent DELETE.
 JOB_TTL_S = 24 * 3600.0
 TOMBSTONES = ".deleted"
+HANDLES = ".handles"
+SWEEP_EVERY_S = 3600.0
 
 
 class MissingOutputs(Exception):
@@ -52,10 +54,12 @@ class JobStore:
     `cancel(handle)` to stop it. `sync_in`/`sync_out` let a shared volume reload before reads
     and commit after writes.
 
-    Deleting a job leaves a tombstone in `<root>/.deleted/`, stops the work (`cancel`, and
-    the step's `cancelled()` turns true), and removes its folder. If a step still writes
-    after that, `execute` removes the folder again when the step returns. Jobs older than
-    `ttl_s` are swept away on every create and delete.
+    Deleting a job leaves a tombstone in `<root>/.deleted/`, stops the work (`cancel` with
+    the launch handle, which only the front writes, in `<root>/.handles/`; and the step's
+    `cancelled()` turns true), and removes its folder. If a step still writes after that,
+    `execute` removes the folder again when the step ends, however it ends. Jobs older than
+    `ttl_s` (by the creation time recorded in `job.json`, not file times) are swept on every
+    create and delete, and by `serve()`'s timer or the Modal app's schedule.
     """
 
     def __init__(
@@ -81,6 +85,7 @@ class JobStore:
         self.clock = clock
         self._lock = threading.Lock()
         (root / TOMBSTONES).mkdir(parents=True, exist_ok=True)
+        (root / HANDLES).mkdir(parents=True, exist_ok=True)
 
     def _thread_launch(self, job_id: str) -> None:
         threading.Thread(target=self.execute, args=(job_id,), daemon=True).start()
@@ -110,6 +115,15 @@ class JobStore:
 
     def deleted(self, job_id: str) -> bool:
         return valid_job_id(job_id) and (self.root / TOMBSTONES / job_id).exists()
+
+    def _deleted_now(self, job_id: str) -> bool:
+        """`deleted`, after reloading a shared volume. A reload can fail while files are open
+        (Modal); the check after the step, with nothing open, is the one that must succeed."""
+        try:
+            self.sync_in()
+        except Exception:
+            pass
+        return self.deleted(job_id)
 
     def _update(self, job_id: str, **changes: Any) -> dict[str, Any]:
         with self._lock:
@@ -161,6 +175,7 @@ class JobStore:
                 "received": [],
                 "status": "created",
                 "error": None,
+                "created_at": self.clock(),
             },
         )
         self.sync_out()
@@ -188,14 +203,26 @@ class JobStore:
                     handle.write(chunk)
             if written != length or sha256_file(partial) != want["sha256"]:
                 raise ProtocolError(HTTPStatus.BAD_REQUEST, "upload incomplete or checksum mismatch")
+            if self.deleted(job_id):
+                raise ProtocolError(HTTPStatus.NOT_FOUND, "no such job")
+        except OSError:
+            partial.unlink(missing_ok=True)
+            if self.deleted(job_id):  # the folder went away under the upload
+                raise ProtocolError(HTTPStatus.NOT_FOUND, "no such job") from None
+            raise
         except BaseException:
             partial.unlink(missing_ok=True)
             raise
         os.replace(partial, target)
-        with self._lock:
-            job = self._read(job_id)
-            job["received"] = sorted(set(job["received"]) | {name})
-            self._write(job_id, job)
+        try:
+            with self._lock:
+                job = self._read(job_id)
+                job["received"] = sorted(set(job["received"]) | {name})
+                self._write(job_id, job)
+        except (ProtocolError, OSError):
+            # Deleted while uploading: don't leave the file behind.
+            shutil.rmtree(self._dir(job_id), ignore_errors=True)
+            raise ProtocolError(HTTPStatus.NOT_FOUND, "no such job") from None
         self.sync_out()
 
     def start(self, job_id: str) -> None:
@@ -211,7 +238,8 @@ class JobStore:
         self.sync_out()
         handle = self.launch(job_id)
         if handle is not None:
-            self._update(job_id, handle=handle)
+            # Its own file, written only here, so a worker saving job.json can't drop it.
+            (self.root / HANDLES / job_id).write_text(handle)
             self.sync_out()
 
     def execute(self, job_id: str) -> None:
@@ -225,21 +253,26 @@ class JobStore:
             return  # deleted before it started
         self.sync_out()
         work = self._dir(job_id) / "work"
+        result: dict[str, Any] = {"status": "failed", "error": "Interrupted"}
         try:
-            self.steps[job["step"]](job["params"], work, lambda: self.deleted(job_id))
+            self.steps[job["step"]](job["params"], work, lambda: self._deleted_now(job_id))
             if not all((work / o).is_file() for o in job["outputs"]):
                 raise MissingOutputs
-            result: dict[str, Any] = {"status": "done"}
+            result = {"status": "done"}
         except Exception as exc:  # reported to the client by type only, never raised into the server
             result = {"status": "failed", "error": type(exc).__name__}
-        if self.deleted(job_id):
+        finally:  # also when the provider cancels the call
+            self._finish(job_id, result)
+
+    def _finish(self, job_id: str, result: dict[str, Any]) -> None:
+        if self._deleted_now(job_id):
             # Deleted while running: whatever the step wrote since goes too.
             shutil.rmtree(self._dir(job_id), ignore_errors=True)
         else:
             try:
                 self._update(job_id, **result)
-            except ProtocolError:
-                pass  # swept away meanwhile
+            except (ProtocolError, OSError):
+                shutil.rmtree(self._dir(job_id), ignore_errors=True)  # removed meanwhile
         self.sync_out()
 
     def status(self, job_id: str) -> dict[str, Any]:
@@ -268,40 +301,61 @@ class JobStore:
         """Stop the job if it is running and remove everything it holds."""
         folder = self._dir(job_id)
         self.sync_in()
-        (self.root / TOMBSTONES / job_id).touch()
+        (self.root / TOMBSTONES / job_id).write_text(repr(self.clock()))
+        handle_file = self.root / HANDLES / job_id
         try:
-            job = self._read(job_id)
-        except ProtocolError:
-            job = {}
-        if job.get("status") in ("queued", "running") and job.get("handle"):
+            handle = handle_file.read_text().strip()
+        except FileNotFoundError:
+            handle = ""
+        if handle:
             try:
-                self.cancel(job["handle"])
+                self.cancel(handle)  # a finished call ignores it
             except Exception:
-                pass  # best effort; the tombstone and the sweep still apply
+                pass  # best effort; the tombstone, the worker's own check and the sweep still apply
+        handle_file.unlink(missing_ok=True)
         shutil.rmtree(folder, ignore_errors=True)
         self.sweep()
         self.sync_out()
 
     def sweep(self) -> None:
-        """Remove jobs and tombstones older than the TTL."""
+        """Remove jobs, tombstones and handles older than the TTL."""
         cutoff = self.clock() - self.ttl_s
-        for entry in self.root.iterdir():
-            if entry.name == TOMBSTONES:
-                for stone in entry.iterdir():
-                    if _mtime(stone) < cutoff:
-                        stone.unlink(missing_ok=True)
-            elif valid_job_id(entry.name) and _mtime(entry / "job.json", entry) < cutoff:
+        for entry in list(self.root.iterdir()):
+            if entry.name in (TOMBSTONES, HANDLES):
+                for item in list(entry.iterdir()):
+                    if entry.name == HANDLES and (self.root / item.name).exists():
+                        continue  # its job is still there
+                    if _recorded_time(item) < cutoff:
+                        item.unlink(missing_ok=True)
+            elif valid_job_id(entry.name) and self._created_at(entry) < cutoff:
                 shutil.rmtree(entry, ignore_errors=True)
 
+    def sweep_now(self) -> None:
+        self.sync_in()
+        self.sweep()
+        self.sync_out()
 
-def _mtime(path: Path, fallback: Path | None = None) -> float:
-    for p in (path, fallback):
-        if p is not None:
-            try:
-                return p.stat().st_mtime
-            except FileNotFoundError:
-                continue
-    return float("inf")
+    def _created_at(self, folder: Path) -> float:
+        try:
+            value = json.loads((folder / "job.json").read_text()).get("created_at")
+            if isinstance(value, (int, float)):
+                return float(value)
+        except (OSError, ValueError, AttributeError):
+            pass
+        return _recorded_time(folder)  # half-written or foreign: fall back to the file time
+
+
+def _recorded_time(path: Path) -> float:
+    """The time written into a tombstone, else the file's modification time."""
+    try:
+        if path.is_file():
+            return float(path.read_text().strip())
+    except (OSError, ValueError):
+        pass
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return float("inf")
 
 
 # -- standard-library HTTP front ------------------------------------------------------------
@@ -402,13 +456,36 @@ def make_handler(store: JobStore, token: str) -> type[BaseHTTPRequestHandler]:
     return Handler
 
 
-def serve(store: JobStore, token: str, host: str = "127.0.0.1", port: int = 0) -> ThreadingHTTPServer:
+def serve(
+    store: JobStore, token: str, host: str = "127.0.0.1", port: int = 0, sweep_every_s: float = SWEEP_EVERY_S
+) -> ThreadingHTTPServer:
     """Serve in a background thread and return the server (port 0 picks a free port).
 
-    Plain HTTP: bind it to localhost, or put TLS in front of it on a machine of our own.
+    A second thread sweeps expired jobs every `sweep_every_s`, so an abandoned job goes even
+    when no new job arrives. Plain HTTP: bind it to localhost, or put TLS in front of it on a
+    machine of our own.
     """
     if not token:
         raise ValueError("a token is required")
-    server = ThreadingHTTPServer((host, port), make_handler(store, token))
+    server = _Server((host, port), make_handler(store, token))
     threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    def sweeper() -> None:
+        while not server.stopped.wait(sweep_every_s):
+            try:
+                store.sweep_now()
+            except Exception:
+                pass  # try again next time
+
+    threading.Thread(target=sweeper, daemon=True).start()
     return server
+
+
+class _Server(ThreadingHTTPServer):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.stopped = threading.Event()
+
+    def server_close(self) -> None:
+        self.stopped.set()
+        super().server_close()

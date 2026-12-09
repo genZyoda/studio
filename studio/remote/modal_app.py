@@ -10,7 +10,7 @@ What it sets up, when deployed with `modal deploy studio/remote/modal_app.py`:
 - `run_job`: the GPU function (an L4 by default) that runs one job's step and exits. It is
   billed per second, only while it runs.
 - Two volumes: `studio-jobs` holds the jobs while they run (each deleted when the client
-  deletes it, and swept after a day whatever happens); `studio-weights` holds LivePortrait's
+  deletes it; `sweep` runs every hour and removes any job older than a day); `studio-weights` holds LivePortrait's
   weights, so a cold start doesn't download them. Fill it once with
   `modal run studio/remote/modal_app.py::fetch_weights`.
 - One secret, `studio-remote`, with `STUDIO_REMOTE_TOKEN`: the bearer token the Mac uses.
@@ -75,6 +75,12 @@ def _store(launch=None):
         sync_out=jobs_volume.commit,
         cancel=lambda handle: modal.FunctionCall.from_id(handle).cancel(),
     )
+
+
+@app.function(image=web_image, volumes={JOBS: jobs_volume}, schedule=modal.Period(hours=1), timeout=600)
+def sweep() -> None:
+    """Remove jobs older than a day, for clients that never sent DELETE. A few CPU-seconds an hour."""
+    _store().sweep_now()
 
 
 @app.function(image=gpu_image, volumes={WEIGHTS: weights_volume}, timeout=3600)

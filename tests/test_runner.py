@@ -61,7 +61,9 @@ def test_liveportrait_runs_remotely_and_the_chunks_land_where_the_mascot_step_ex
     runner.liveportrait_remote(spec, client)
     for i, job in enumerate(spec["jobs"]):
         assert Path(job["output"]).read_bytes() == f"ANIMATED:PNG:drive-{i}".encode()
-    assert [p.name for p in server_root.iterdir() if p.name != ".deleted"] == []  # nothing left on the worker
+    assert [
+        p.name for p in server_root.iterdir() if not p.name.startswith(".")
+    ] == []  # nothing left on the worker
 
 
 def test_finished_chunks_are_not_sent_again(worker, tmp_path):

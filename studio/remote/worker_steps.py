@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import tempfile
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
@@ -50,7 +51,7 @@ ALLOWED_OPTIONS = frozenset(
 )
 
 
-POLL_S = 2.0
+POLL_S = 5.0
 
 
 class Cancelled(Exception):
@@ -97,7 +98,9 @@ def liveportrait(
         )
     spec = work_dir / "lp-jobs.json"
     spec.write_text(json.dumps(lp_spec(params, work_dir)))
-    with open(work_dir / "lp.log", "ab") as log:
+    # The log stays off the job folder: on a shared volume an open file blocks the reload
+    # that `cancelled()` needs, and nothing reads the worker's log back anyway.
+    with tempfile.TemporaryFile() as log:
         proc = subprocess.Popen(
             [t.liveportrait_python, str(LP_WORKER), str(spec)],
             cwd=t.liveportrait_dir,
