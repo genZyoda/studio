@@ -166,7 +166,7 @@ def run_isolated(work: Work, name: str, force: bool = False) -> dict | None:
         )
         return None
     cmd = [sys.executable, "-m", "studio", "step", name, str(work.path)] + (["--force"] if force else [])
-    timed = ["/usr/bin/time", "-l", *cmd] if Path("/usr/bin/time").exists() else cmd
+    timed = [*heavy.time_prefix(), *cmd]
     t0 = time.monotonic()
     proc = subprocess.Popen(timed, stderr=subprocess.PIPE, text=True, bufsize=1)
     kept: list[str] = []

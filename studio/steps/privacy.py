@@ -63,6 +63,12 @@ def _reset_if_stale(w: Work, key: str) -> None:
     stamp.write_text(key + "\n")
 
 
+def frame_times(showinfo_log: str) -> dict[int, float]:
+    """{frame number: seconds} from ffmpeg showinfo output."""
+    pat = r"\bn:\s*(\d+)\s+pts:\s*-?\d+\s+pts_time:\s*([0-9.]+)"
+    return {int(n): float(t) for n, t in re.findall(pat, showinfo_log)}
+
+
 def _extract_frames(w: Work, p: dict) -> list[dict]:
     """Sample frames with ffmpeg; returns [{"file", "t"}]."""
     fdir = w / "privacy" / "frames"
@@ -96,11 +102,16 @@ def _extract_frames(w: Work, p: dict) -> list[dict]:
         ),
         log,
     )
-    times = [float(m) for m in re.findall(r"\bpts_time:\s*([0-9.]+)", log.read_text().split("$ ")[-1])]
+    # Pair files with showinfo's frame numbers rather than trusting the counts to match: the
+    # muxer can drop a last frame that showinfo already printed.
+    times = frame_times(log.read_text().split("$ ")[-1])
     files = sorted(fdir.glob("*.jpg"))
-    if len(files) != len(times):
-        raise SystemExit(f"privacy-scan: {len(files)} frames but {len(times)} timestamps; see {log}")
-    frames = [{"file": f.name, "t": round(t, 3)} for f, t in zip(files, times, strict=True)]
+    frames = []
+    for f in files:
+        n = int(f.stem) - 1  # image2 numbers files from 1 in output order
+        if n not in times:
+            raise SystemExit(f"privacy-scan: no timestamp for {f.name}; see {log}")
+        frames.append({"file": f.name, "t": round(times[n], 3)})
     write_json(index, frames)
     return frames
 

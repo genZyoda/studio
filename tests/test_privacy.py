@@ -83,3 +83,25 @@ def test_decide_and_boxes():
     assert same["spans"] == [[1, 2], [3, 4]]
     for b in boxes:
         assert b["x"] >= 2 and b["y"] >= 2 and b["x"] + b["w"] <= 1278 and b["y"] + b["h"] <= 718
+
+
+def test_two_same_kind_hits_on_one_line_stay_two_flags_across_frames():
+    from studio.privacy import build_flags
+
+    hit = {"kind": "email", "severity": "auto", "label": "email", "masked": "a***", "box": [0, 0, 100, 20]}
+    frames = [
+        {"t": float(i), "until": float(i + 1), "file": f"{i:06d}.jpg", "hits": [dict(hit), dict(hit)]}
+        for i in range(5)
+    ]
+    assert len(build_flags(frames, 5.0)) == 2
+
+
+def test_frame_times_pair_by_frame_number():
+    from studio.steps.privacy import frame_times
+
+    log = (
+        "[Parsed_showinfo_3 @ 0x1] n:   0 pts:      0 pts_time:0       duration: 1\n"
+        "[Parsed_showinfo_3 @ 0x1] n:   1 pts:      3 pts_time:1.5     duration: 1\n"
+        "[Parsed_showinfo_3 @ 0x1] n: 842 pts:   2986 pts_time:1493    duration: 1\n"
+    )
+    assert frame_times(log) == {0: 0.0, 1: 1.5, 842: 1493.0}

@@ -224,7 +224,7 @@ def run(
 ) -> None:
     """Run one tool under /usr/bin/time -l, logging its stderr, and record its peak memory."""
     log.parent.mkdir(parents=True, exist_ok=True)
-    timed = ["/usr/bin/time", "-l", *cmd] if Path("/usr/bin/time").exists() else list(cmd)
+    timed = [*time_prefix(), *cmd]
     t0 = time.monotonic()
     with open(log, "a") as err:
         err.write(f"\n$ {' '.join(str(c) for c in cmd)}\n")
@@ -249,6 +249,14 @@ def run(
     USAGE.add(Path(str(cmd[0])).name, foot, rss, seconds)
     if proc.returncode != 0:
         raise SystemExit(f"{Path(str(cmd[0])).name} failed (exit {proc.returncode}); see {log}")
+
+
+def time_prefix() -> list[str]:
+    """`/usr/bin/time -l` on macOS (peak memory footprint); nothing elsewhere, where GNU time
+    takes different flags. Without it the step still runs; its peak just isn't recorded."""
+    if sys.platform == "darwin" and Path("/usr/bin/time").exists():
+        return ["/usr/bin/time", "-l"]
+    return []
 
 
 def _kill_group(proc: subprocess.Popen) -> None:

@@ -39,6 +39,6 @@ register(
         outputs=lambda w: [w / "transcript" / "words.json"],
         params=_params,
         heavy=True,
-        need_gb=4.0,
+        need_gb=7.0,
     )
 )

@@ -32,7 +32,7 @@ the recording's duration. A cloud runner rewrites those paths to wherever it put
 | step | heavy | reads | writes |
 |---|---|---|---|
 | prep-audio | no | source.json, mic (or screen audio) | audio/mic48k.wav, audio/mic16k.wav |
-| transcribe | yes, ~4 GB | audio/mic16k.wav | transcript/words.json (Whisper JSON, word timestamps) |
+| transcribe | yes, ~7 GB | audio/mic16k.wav | transcript/words.json (Whisper JSON, word timestamps) |
 | silence | yes, ~1.5 GB | audio/mic48k.wav | cut/speech.json (auto-editor's loud sections, seconds) |
 | timeline | no | source.json, plan/edit.json, transcript/words.json, cut/speech.json | cut/timeline.json |
 | audio | no | audio/mic48k.wav, cut/timeline.json | audio/program.wav, audio/loudness.json |

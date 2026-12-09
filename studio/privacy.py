@@ -39,10 +39,15 @@ def build_flags(frames: Sequence[dict], duration: float) -> list[dict]:
         for h in fr["hits"]:
             match = None
             for f in open_flags:
-                if f["kind"] == h["kind"] and f["label"] == h["label"] and iou(f["last_box"], h["box"]) > 0.5:
+                if (
+                    id(f) not in matched_ids  # each flag continues at most one hit per frame
+                    and f["kind"] == h["kind"]
+                    and f["label"] == h["label"]
+                    and iou(f["last_box"], h["box"]) > 0.5
+                ):
                     match = f
                     break
-            if match and id(match) not in matched_ids:
+            if match:
                 match["t1"] = fr["until"]
                 match["last_box"] = h["box"]
                 match["box"] = [
