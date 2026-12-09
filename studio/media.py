@@ -1,0 +1,102 @@
+"""Small ffmpeg/ffprobe helpers shared by the steps."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+from . import config
+
+
+def probe(path: Path) -> dict:
+    t = config.tools()
+    out = subprocess.run(
+        [
+            t.ffprobe,
+            "-v",
+            "error",
+            "-show_entries",
+            "stream=codec_type,width,height,r_frame_rate,sample_rate,channels:format=duration",
+            "-of",
+            "json",
+            str(path),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    return json.loads(out)
+
+
+def duration(path: Path) -> float:
+    return float(probe(path)["format"]["duration"])
+
+
+def video_info(path: Path) -> dict:
+    for s in probe(path).get("streams", []):
+        if s.get("codec_type") == "video":
+            num, _, den = s.get("r_frame_rate", "30/1").partition("/")
+            return {"width": int(s["width"]), "height": int(s["height"]), "fps": float(num) / float(den or 1)}
+    raise SystemExit(f"no video stream in {path}")
+
+
+def ff(*args: str) -> list[str]:
+    """An ffmpeg command line with quiet, non-interactive defaults."""
+    return [config.tools().ffmpeg, "-hide_banner", "-nostdin", "-y", "-v", "error", *args]
+
+
+def esc_filter_path(p: Path | str) -> str:
+    """Escape a path for use inside an ffmpeg filter argument."""
+    s = str(p)
+    for ch in ("\\", ":", "'", ",", "[", "]", ";"):
+        s = s.replace(ch, "\\" + ch)
+    return s
+
+
+def between(ranges: list[tuple[float, float]], var: str = "t") -> str:
+    """An ffmpeg expression true inside any [a, b) range."""
+    if not ranges:
+        return "0"
+    return "+".join(f"between({var},{a - 0.0005:.4f},{b - 0.0005:.4f})" for a, b in ranges)
+
+
+def font() -> str:
+    for p in (
+        "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+        "/System/Library/Fonts/Helvetica.ttc",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    ):
+        if Path(p).exists():
+            return p
+    return ""
+
+
+PRE_ROLL = 2.0  # seconds decoded before a cut so a screen recording's last frame before it is known
+
+
+def seek_args(a: float, b: float | None = None) -> list[str]:
+    """Input options to read source seconds [a, b) with some pre-roll (pair with cfr_chain)."""
+    start = max(0.0, a - PRE_ROLL)
+    # -noaccurate_seek: decode from the keyframe before `start`, so the frame still on screen at
+    # `start` is known. An accurate seek drops it, and fps would then fill the gap with a LATER
+    # frame: content shown before it appeared (and before its blur starts).
+    # No input -t: with -noaccurate_seek it counts from the keyframe, not from `start`, and can
+    # cut the part short. cfr_chain's trim=end_frame ends the stream instead.
+    return ["-noaccurate_seek", "-ss", f"{start:.4f}"]
+
+
+def cfr_chain(a: float, b: float, fps: int) -> str:
+    """Exactly round((b-a)*fps) frames of source seconds [a, b), at a constant frame rate.
+
+    Screen recordings have a variable frame rate (a frame only when something changes), so after
+    a seek the first decoded frame can come well after `a`. Decoding from a little earlier and
+    letting `fps` repeat frames on a fixed grid keeps every part its exact length; tpad + trim
+    make the count exact even when the source ends early.
+    """
+    start = max(0.0, a - PRE_ROLL)
+    n = round((b - a) * fps)
+    return (
+        f"setpts=PTS+{start:.6f}/TB,fps={fps}:start_time={start:.6f},"
+        f"trim=start={a - 0.25 / fps:.6f},setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop=-1,trim=end_frame={n}"
+    )

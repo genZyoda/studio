@@ -1,0 +1,20 @@
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get update -q && sudo apt-get install -y -q ffmpeg
+      - run: pip install -e '.[dev]' detect-secrets phonenumbers
+      - run: ruff check . && ruff format --check .
+      # The end-to-end test needs macOS (VideoToolbox, Vision OCR) and skips itself here;
+      # run it locally with `.venv/bin/pytest` before merging.
+      - run: pytest -q
