@@ -78,7 +78,22 @@ Without a plan, `studio make` writes a default one: the whole recording, tighten
   under the mascots folder. `parts` limits where it appears
   (default: every source part). It always sits where the recording's camera bubble sat (the
   bottom-right corner without a camera). `mode` is `lipsync` (default) or `liveportrait`.
-  Lipsync settings: `fps` (30), `size` (512), `bob_px` (8; 0 turns the head bob off),
+  Lipsync settings: `fps` (30), `size` (512), `mouth_style` (`current`; also `mild`, `subtle`,
+  `very-subtle`) for how much the mouth and head move, with any of its levers set on its own:
+  `mouth_set` (`full`, or `gentle`: the same shapes opened far less, made once per mascot into
+  `mouths-gentle/`), `mouth_range` (`full`, `no-wide` never shows the widest mouth, `small`
+  keeps to closed, slightly open and small open), `mouth_hold` (frames a mouth stays before it
+  may change), `mouth_fade` (frames of crossfade between mouths; 0 cuts) and `bob_px` (head
+  lift at full voice; 0 turns the head bob off). Styles:
+
+  | style | set | range | hold | fade | bob_px |
+  |---|---|---|---|---|---|
+  | `current` | full | full | 1 | 0 | 8 |
+  | `mild` | full | no-wide | 3 | 2 | 4 |
+  | `subtle` | gentle | no-wide | 3 | 2 | 2 |
+  | `very-subtle` | gentle | small | 4 | 3 | 0 |
+
+  Other lipsync settings:
   `cue_seconds` (60) and `cue_jobs` (6) for how Rhubarb's reading is split, `recognizer`
   (`pocketSphinx` for English, `phonetic` for other languages). LivePortrait settings: `fps`
   (15), `size` (512), `chunk_seconds` (20), `driving_height` (360).

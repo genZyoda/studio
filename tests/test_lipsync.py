@@ -58,6 +58,153 @@ def test_envelope_and_bob_are_bounded_and_smooth():
     assert all(abs(a - b) <= 1 for a, b in zip(lifts, lifts[1:], strict=False))
 
 
+def test_mouth_styles_resolve_and_levers_override():
+    assert lipsync.mouth_look("current", {}) == {
+        "set": "full",
+        "range": "full",
+        "hold": 1,
+        "fade": 0,
+        "bob": 8,
+    }
+    look = lipsync.mouth_look("subtle", {"bob": 0, "hold": None})
+    assert look["set"] == "gentle" and look["bob"] == 0 and look["hold"] == 3
+    for style in lipsync.MOUTH_STYLES:  # every built-in style is valid
+        assert set(lipsync.mouth_look(style, {})) == set(lipsync.MOUTH_LEVERS)
+    for bad in ({"set": "huge"}, {"range": "wider"}, {"hold": 0}, {"fade": -1}, {"bob": 2.5}, {"fade": True}):
+        with pytest.raises(ValueError):
+            lipsync.mouth_look("current", bad)
+    with pytest.raises(ValueError, match="mouth style"):
+        lipsync.mouth_look("creepy", {})
+
+
+def test_mouth_ranges_cap_how_wide_the_mouth_opens():
+    cues = [(0.0, 0.1, "D"), (0.1, 0.2, "E"), (0.2, 0.3, "F"), (0.3, 0.4, "H"), (0.4, 0.5, "A")]
+    full = lipsync.frame_mouths([(0.0, 0.5, cues)], 0.5, 10)
+    assert full == ["D", "E", "F", "C", "X"]
+    assert lipsync.frame_mouths([(0.0, 0.5, cues)], 0.5, 10, lipsync.MOUTH_RANGES["no-wide"]) == [
+        "C", "E", "F", "C", "X",
+    ]  # fmt: skip
+    small = lipsync.frame_mouths([(0.0, 0.5, cues)], 0.5, 10, lipsync.MOUTH_RANGES["small"])
+    assert set(small) <= {"X", "B", "C"}
+    for m in lipsync.MOUTH_RANGES.values():  # every shape maps to a drawing every mascot has
+        assert set(m) == set(lipsync.SHAPES) and set(m.values()) <= set(lipsync.MOUTHS)
+    for poses in lipsync.MOUTH_SETS.values():
+        assert set(poses) == set(lipsync.MOUTHS) - {"X"}
+
+
+def _runs(frames):
+    runs, n = [], 1
+    for a, b in zip(frames, frames[1:], strict=False):
+        if a == b:
+            n += 1
+        else:
+            runs.append(n)
+            n = 1
+    return [*runs, n]
+
+
+def test_hold_keeps_each_mouth_long_enough_and_follows_the_cues():
+    flicker = list("XBXBXBCCCCCCXXXX")
+    assert lipsync.hold_mouths(flicker, 1) == flicker
+    held = lipsync.hold_mouths(flicker, 3)
+    assert len(held) == len(flicker)
+    assert all(n >= 3 for n in _runs(held)[:-1])
+    assert held[-1] == "X" and "C" in held  # it still ends where the cues end, and keeps the long C
+    assert lipsync.hold_mouths([], 3) == []
+
+
+def test_fade_puts_in_between_frames_at_each_change():
+    frames = list("XXBBBBC")
+    assert lipsync.fade_mouths(frames, 0) == [(k, k, 0) for k in frames]
+    faded = lipsync.fade_mouths(frames, 2)
+    assert faded == [
+        ("X", "X", 0), ("X", "X", 0), ("X", "B", 1), ("X", "B", 2), ("B", "B", 0), ("B", "B", 0), ("B", "C", 1),
+    ]  # fmt: skip
+    assert [lipsync.fade_weight(j, 2) for j in (1, 2)] == [85, 171]
+    # A change in the middle of a fade starts from where it was heading.
+    assert lipsync.fade_mouths(list("XBC"), 3) == [("X", "X", 0), ("X", "B", 1), ("B", "C", 1)]
+
+
+def test_mix_frames_blends_only_where_the_drawings_differ():
+    size = 8
+    planes = (size * size, size * size // 4, size * size // 4)
+    a = bytearray(range(96))
+    b = bytearray(a)
+    b[20:30] = bytes(200 for _ in range(10))  # the "mouth", in the Y plane
+    b[70] = 0  # and a sliver of chroma
+    a, b = bytes(a), bytes(b)
+    assert lipsync.mix_frames(a, b, 0, planes) == a
+    assert lipsync.mix_frames(a, b, 256, planes) == b
+    half = lipsync.mix_frames(a, b, 128, planes)
+    assert half == bytes((x * 128 + y * 128 + 128) >> 8 for x, y in zip(a, b, strict=True))
+    assert half[:20] == a[:20] and half[30:70] == a[30:70]
+    assert lipsync.mix_frames(a, a, 128, planes) == a
+
+
+def test_the_mouth_style_reaches_the_settings_and_the_step_params(tmp_path, monkeypatch):
+    mascots = tmp_path / "mascots"
+    (mascots / "m").mkdir(parents=True)
+    write_json(mascots / "m" / "mascot.json", {"image": "open.png"})
+    monkeypatch.setenv("STUDIO_MASCOTS", str(mascots))
+    monkeypatch.delenv("STUDIO_MASCOT", raising=False)
+    monkeypatch.delenv("STUDIO_MASCOT_MODE", raising=False)
+    step = steps.get("mascot")
+
+    w = _work(tmp_path / "a", {"camera": None}, {"name": "m"})
+    assert mascot_step._settings(w)["mouth"] == lipsync.MOUTH_STYLES["current"]
+    params = step.params(w)
+    # The original look keeps the params a workdir made before the levers had, so it stays done.
+    assert "mouth" not in params and params["bob_px"] == 8
+    assert not any(k.startswith("mouth_") and k != "mouth_poses" for k in params)
+
+    w = _work(tmp_path / "b", {"camera": None}, {"name": "m", "bob_px": 0})
+    assert step.params(w)["bob_px"] == 0 and "mouth" not in step.params(w)
+
+    w = _work(tmp_path / "c", {"camera": None}, {"name": "m", "mouth_style": "subtle", "mouth_fade": 4})
+    st = mascot_step._settings(w)
+    assert st["mouth"] == {**lipsync.MOUTH_STYLES["subtle"], "fade": 4}
+    params = step.params(w)
+    assert params["mouth"]["set"] == "gentle" and params["bob_px"] == 2
+    assert params["mouth_poses"] == lipsync.GENTLE_POSES
+
+    w = _work(tmp_path / "d", {"camera": None}, {"name": "m", "mouth_style": "spooky"})
+    with pytest.raises(SystemExit, match="mouth style"):
+        mascot_step._settings(w)
+
+
+def test_the_plan_check_refuses_an_unknown_mouth_style():
+    from studio import planning
+
+    body = {"type": "source", "name": "body", "ranges": [[0.0, 10.0]]}
+    plan = {"version": 1, "program": [body], "mascot": {"name": "m", "mouth_style": "spooky"}}
+    _, errors, _ = planning.check_plan(plan, 10.0, [])
+    assert any("mouth style" in e for e in errors)
+    plan["mascot"] = {"name": "m", "mouth_style": "subtle", "mouth_hold": 0}
+    assert any("mouth hold" in e for e in planning.check_plan(plan, 10.0, [])[1])
+    plan["mascot"] = {"name": "m", "mouth_style": "very-subtle", "bob_px": 0}
+    assert not [e for e in planning.check_plan(plan, 10.0, [])[1] if "mouth" in e]
+
+
+def test_a_gentle_mouth_set_is_kept_beside_the_full_one(tmp_path):
+    from studio.steps import lipsync as lipsync_step
+
+    d = tmp_path / "m"
+    d.mkdir()
+    (d / "open.png").write_bytes(b"png")
+    spec = {"image": "open.png"}
+    assert lipsync_step.mouths_dir(d, "full") == d / "mouths"
+    assert lipsync_step.mouths_dir(d, "gentle") == d / "mouths-gentle"
+    assert lipsync_step.mouth_spec(d, spec, "gentle")["poses"] == lipsync.GENTLE_POSES
+    own = {"mouth_sets": {"gentle": {"B": {"lip": 0.0, "close": -40}}}}
+    assert lipsync_step.mouth_poses(own, "gentle") == own["mouth_sets"]["gentle"]
+    (d / "mouths-gentle").mkdir()
+    for k in lipsync.MOUTHS:
+        (d / "mouths-gentle" / f"{k}.png").write_bytes(b"x")
+    write_json(d / "mouths-gentle" / "mouths.json", lipsync_step.mouth_spec(d, spec, "gentle"))
+    got = lipsync_step.ensure_mouths(d, spec, tmp_path / "log.txt", "gentle")
+    assert got["B"] == d / "mouths-gentle" / "B.png"
+
+
 # ----------------------------------------------------------------------------- the mode switch
 
 
@@ -226,6 +373,21 @@ def test_lipsync_track_end_to_end(recording, studio_root, tmp_path, monkeypatch)
     steps.run_step(w, "render")
     assert (w / "out" / "video.mp4").exists()
     assert json.loads((w / "render" / "render.json").read_text())["mascot"] is True
+
+    # A calmer style re-runs the track from the kept cues: no widest mouth (D), crossfades between.
+    plan["mascot"] |= {"mouth_style": "subtle"}
+    write_json(w / "plan" / "edit.json", plan)
+    steps.run_step(w, "mascot")
+    assert sorted(p.name for p in (w / "mascot" / "cues").glob("*.json")) == cue_files
+    info = read_json(w / "mascot" / "track.json")
+    assert info["mouth_frames"]["D"] == 0 and info["mouth_frames"]["C"] > 0
+    raw = subprocess.run(
+        [FFMPEG, "-v", "error", "-i", str(w / "mascot" / "track.mp4"), "-vf", "scale=8:8", "-f", "rawvideo",
+         "-pix_fmt", "rgb24", "-"],
+        capture_output=True, check=True,
+    ).stdout  # fmt: skip
+    seen = [_colour_at(raw[i : i + 192]) for i in range(0, len(raw), 192)]
+    assert len(seen) == info["frames"] and "blue" not in seen and {"red", "green"} <= set(seen)
 
 
 def test_run_many_stops_the_others_when_one_fails(tmp_path):
