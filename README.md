@@ -64,21 +64,29 @@ finished steps are skipped, and only what depends on a change runs again.
   or a mascot the plan names still wins. A recording without a camera track gets no bubble, and
   the render says why.
 - **Review it**: `studio review <workdir>` opens one local page with everything the video needs
-  from you. At the top, **Needs you** lists the open decisions and checks, each one a click away
-  from its moment in the video: privacy flags not reviewed yet, moments a planner or agent marked
-  "listen to this" or "check before posting", which edit to ship and which thumbnail to use. Below
-  it are the video (chapters, captions, and a strip marking the flags and checks), a side-by-side
-  comparison of the candidate edits (`plan/edit.json`, `plan/auto.json`, ...), the clips in 16:9
-  and 9:16 with keep/drop, the thumbnails, the upload kit with copy buttons, the privacy report and
-  the run's time and memory. Every choice saves to `review/decisions.json`, and the next
-  `studio make` applies it: the picked edit renders, dropped clips aren't cut, the picked thumbnail
-  goes in the kit as `kit/thumbnail.jpg`, blur boxes you draw join the manual blurs. Red privacy
-  flags (keys, emails, IDs, phone numbers) are blurred automatically; undo any of them. Amber flags
-  (addresses, private URLs, billing screens, your own private terms) are blurred unless you choose
-  "Leave it". `studio make` ends with a short summary (how many things need you, the review
+  from you, laid out like an editor's review tool: the video large, a timeline under it with a
+  frame from every chapter and coloured lanes for the checks, privacy flags and clips, and beside
+  it **Needs you**, one coloured card per open decision with a frame from that moment. Click a card
+  to jump there; decide it and the next one is ready. The cards cover privacy flags not reviewed
+  yet, moments a planner or agent marked "listen to this" or "check before posting", which edit to
+  ship and which thumbnail to use. Below: the candidate edits side by side, the clips playing in a
+  phone (9:16) or wide (16:9) frame with keep/drop, the thumbnails as they'd look in a feed, the
+  upload kit as a YouTube watch page with copy buttons, the privacy report and the run's time and
+  memory. Every choice saves to `review/decisions.json`, and the next `studio make` applies it: the
+  picked edit renders, dropped clips aren't cut, the picked thumbnail goes in the kit as
+  `kit/thumbnail.jpg`, blur boxes you draw join the manual blurs. Red privacy flags (keys, emails,
+  IDs, phone numbers) are blurred automatically; undo any of them. Amber flags (addresses, private
+  URLs, billing screens, your own private terms) are blurred unless you choose "Leave it".
+  **Tell Claude what to change** (in the top bar, and on every card and clip) saves what you want
+  changed to `review/requests.json`, with the moment in the video, for your agent to pick up.
+  `studio make` ends with a short summary (how many things need you, new requests, the review
   command, the video's path) that an agent can paste as its whole status message;
   `studio review <workdir> --summary` prints it any time. `review/index.html` is the same page as
   a plain file, read-only. See [docs/review.md](docs/review.md).
+- **Review mode, no commands**: with `auto_review = true` in `~/.config/studio/config.toml`, every
+  `studio make` opens the review page by itself, from a server running in the background. A page
+  already open reloads with the new render. `studio review --stop` stops it (it also stops after a
+  few hours with no page open).
 - **Run one step**: `studio step <name> <workdir>`. **See progress**: `studio status <workdir>`.
   **See time and memory per step**: `studio metrics <workdir>`.
 - **Mascots**: `studio mascots` lists them; `studio mascots --add <name> --image open-mouth.png

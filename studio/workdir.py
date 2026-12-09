@@ -200,6 +200,9 @@ class Work:
         base = read_json(edit) if edit.exists() else {}
         name = self.plan_name
         plan = base if name == "edit" else merge_owner_settings(read_json(self.plan_path), base)
+        # Any pick, even of a plan since removed (which renders edit.json): once the owner has
+        # picked, privacy stays the safest of every candidate, so nothing that was blurred while
+        # the pick existed comes back unblurred. Deliberate: erring towards blur.
         if is_plan_name(self.review.get("edit")):
             others = [p for p in sorted((self / "plan").glob("*.json")) if is_plan_name(p.stem)]
             # A plan without privacy settings of its own renders with edit.json's.

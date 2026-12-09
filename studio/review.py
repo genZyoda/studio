@@ -6,6 +6,11 @@ server's own address is refused, so another web page can't read the recording, t
 crops of private text through DNS rebinding. A POST from another origin is refused too. The page
 is built fresh on every load (its inline script carries a per-load nonce, and the Content Security
 Policy allows nothing from outside this server), and choices save to review/decisions.json.
+
+Review mode (studio.autoreview) runs this same server in the background: it registers itself in
+review/server.json, the open page polls /api/version to reload after a new render, "Tell Claude"
+messages POST to /api/request (review/requests.json), and `studio review --stop` POSTs to
+/api/shutdown. Without a page open for idle_s seconds, it stops by itself.
 """
 
 from __future__ import annotations
@@ -14,19 +19,21 @@ import json
 import os
 import re
 import secrets
-import subprocess
+import signal
+import threading
+import time
 from http import HTTPStatus
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import decisions
+from . import autoreview, decisions, owner_requests
 from .workdir import Work
 
 # Files the page may load, by folder in the work folder (names only: no "/" or leading dot).
 FILE_ROUTE = re.compile(
-    r"/f/(clips|clips/dropped|thumbs|privacy/thumbs|privacy/frames|kit)/([A-Za-z0-9][A-Za-z0-9._-]*\.(mp4|jpg|jpeg|png))"
+    r"/f/(clips|clips/dropped|thumbs|privacy/thumbs|privacy/frames|kit|review/stills)/([A-Za-z0-9][A-Za-z0-9._-]*\.(mp4|jpg|jpeg|png))"
 )
 TYPES = {"mp4": "video/mp4", "jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png"}
 MAX_BODY = 2_000_000
@@ -42,10 +49,17 @@ def csp(nonce: str) -> str:
     )
 
 
-def serve(w: Work, port: int = 0, open_browser: bool = True) -> None:
+WATCHING_S = 15.0  # a page that polled this recently is open and will reload by itself
+
+
+def serve(
+    w: Work, port: int = 0, open_browser: bool = True, idle_s: float | None = None, register: bool = True
+) -> None:
+    """Serve until Ctrl-C, `studio review --stop`, or idle_s seconds with no request at all."""
     token = secrets.token_urlsafe(16)
     priv = (w / "privacy").resolve()
     screen = Path(w.source["screen"])
+    seen = {"any": time.time(), "poll": 0.0}
 
     def video_file() -> Path:
         done = w.done_file("render")
@@ -54,6 +68,17 @@ def serve(w: Work, port: int = 0, open_browser: bool = True) -> None:
             if outs:
                 return w / outs[0]
         return w / "out" / ((w.plan.get("output") or {}).get("file", "video.mp4"))
+
+    def rev() -> str:
+        """Changes whenever a render writes a new video."""
+        parts = []
+        for p in (w.done_file("render"), video_file()):
+            try:
+                st = p.stat()
+                parts.append(f"{st.st_size}.{st.st_mtime_ns}")
+            except OSError:
+                parts.append("-")
+        return ":".join(parts)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):  # quiet
@@ -87,6 +112,7 @@ def serve(w: Work, port: int = 0, open_browser: bool = True) -> None:
 
         def _allowed(self) -> bool:
             if self._ok_host() and self._ok_token():
+                seen["any"] = time.time()
                 return True
             self.send_error(HTTPStatus.FORBIDDEN)
             return False
@@ -101,6 +127,11 @@ def serve(w: Work, port: int = 0, open_browser: bool = True) -> None:
                 return self._file(priv / "report.html", "text/html; charset=utf-8", set_cookie=True)
             if path == "/api/state":
                 return self._json(self._state())
+            if path == "/api/version":  # the open page polls this to reload after a new render
+                watching = time.time() - seen["poll"] < WATCHING_S
+                if "probe=1" not in (urlparse(self.path).query or ""):
+                    seen["poll"] = time.time()
+                return self._json({"pid": os.getpid(), "rev": rev(), "watching": watching})
             if path == "/api/decisions":  # the privacy report's own API
                 return self._json({"version": 1, "flags": decisions.load(w).get("privacy") or {}})
             if path == "/media/screen":
@@ -124,7 +155,7 @@ def serve(w: Work, port: int = 0, open_browser: bool = True) -> None:
             if origin is not None and origin not in tuple(f"http://{h}" for h in self._hosts()):
                 return self.send_error(HTTPStatus.FORBIDDEN)
             path = urlparse(self.path).path
-            if path not in ("/api/state", "/api/decisions"):
+            if path not in ("/api/state", "/api/decisions", "/api/request", "/api/shutdown"):
                 return self.send_error(HTTPStatus.NOT_FOUND)
             try:
                 n = int(self.headers.get("content-length", ""))
@@ -140,6 +171,15 @@ def serve(w: Work, port: int = 0, open_browser: bool = True) -> None:
                     raise ValueError
             except ValueError:
                 return self.send_error(HTTPStatus.BAD_REQUEST)
+            if path == "/api/shutdown":  # `studio review --stop`
+                self._json({"ok": True})
+                threading.Thread(target=httpd.shutdown, daemon=True).start()
+                return None
+            if path == "/api/request":  # "Tell Claude what to change"
+                saved = owner_requests.add(w, body)
+                if not saved:
+                    return self.send_error(HTTPStatus.BAD_REQUEST)
+                return self._json({"ok": True, "request": saved, "requests": owner_requests.load(w)})
             if path == "/api/decisions":  # privacy choices only (the standalone report)
                 flags = body.get("flags")
                 if not isinstance(flags, dict):
@@ -159,13 +199,17 @@ def serve(w: Work, port: int = 0, open_browser: bool = True) -> None:
                 "stale": _step_states(w),
                 "active_plan": w.plan_name,
                 "rendered_plan": decisions.rendered_plan(w),
+                "requests": owner_requests.load(w),
             }
 
         def _page(self):
+            from . import stills
             from .review_page import build, page_html
 
             nonce = secrets.token_urlsafe(16)
-            data = page_html(build(w), nonce=nonce).encode()
+            m = build(w)
+            stills.attach(w, m, make=True)
+            data = page_html(m, nonce=nonce).encode()
             self.send_response(HTTPStatus.OK)
             self.send_header(
                 "set-cookie", f"studio_review_{self._port()}={token}; Path=/; HttpOnly; SameSite=Strict"
@@ -235,13 +279,41 @@ def serve(w: Work, port: int = 0, open_browser: bool = True) -> None:
                     left -= len(chunk)
 
     httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    httpd.daemon_threads = True
     url = f"http://127.0.0.1:{httpd.server_address[1]}/?token={token}"
+    if register:
+        autoreview.write_registry(w, httpd.server_address[1], token)
     print(
-        f"Review page for {w.name}: {url}\nChoices save to {decisions.path(w)}. Ctrl-C to stop.", flush=True
+        f"Review page for {w.name}: {url}\nChoices save to {decisions.path(w)}. "
+        "Ctrl-C or `studio review --stop` to stop.",
+        flush=True,
     )
-    if open_browser and os.environ.get("STUDIO_NO_BROWSER") != "1":
-        subprocess.run(["open", url], check=False)
+    stopping = threading.Event()
+
+    def stop(*_a) -> None:
+        if not stopping.is_set():
+            stopping.set()
+            threading.Thread(target=httpd.shutdown, daemon=True).start()
+
+    if threading.current_thread() is threading.main_thread():
+        signal.signal(signal.SIGTERM, stop)
+    if idle_s:
+
+        def watchdog() -> None:
+            while not stopping.wait(min(60.0, idle_s / 4)):
+                if time.time() - seen["any"] > idle_s:
+                    print(f"[studio] review: no page open for {idle_s / 3600:.1f} h, stopping", flush=True)
+                    stop()
+
+        threading.Thread(target=watchdog, daemon=True).start()
+    if open_browser:
+        autoreview.open_browser(url)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
         pass
+    finally:
+        stopping.set()
+        httpd.server_close()
+        if register:
+            autoreview.clear_registry(w)

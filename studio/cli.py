@@ -118,6 +118,10 @@ def cmd_make(a) -> None:
     if page:
         print(f"Review page (read-only as a file): {page}")
     print("\n" + (summary(w, model) if model else f"Review: studio review {w.path}"))
+    from . import autoreview
+
+    if autoreview.enabled():  # review mode opens by itself (auto_review in the owner's config)
+        autoreview.start(w)
 
 
 def cmd_step(a) -> None:
@@ -330,13 +334,35 @@ def cmd_metrics(a) -> None:
 
 
 def cmd_review(a) -> None:
+    from . import autoreview, owner_requests
     from .report import write_report
     from .review import serve
     from .review_page import build, summary, write_static
 
+    if a.stop and not a.workdir:
+        stopped = autoreview.stop_all(config.studio_root())
+        print("\n".join(f"Stopped review mode for {p}" for p in stopped) or "No review mode running.")
+        return
+    if not a.workdir:
+        raise SystemExit("studio review: give a work folder (or --stop to stop every review server)")
     w = Work(Path(a.workdir).expanduser())
     if not (w / "source.json").exists():
         raise SystemExit(f"{a.workdir}: not a studio work folder")
+    if a.stop:
+        print("Stopped review mode." if autoreview.stop(w) else "No review mode running for it.")
+        return
+    if a.handled:
+        n = owner_requests.mark_handled(w)
+        print(f"Marked {n} request{'' if n == 1 else 's'} handled.")
+        return
+    if not a.summary:
+        running = autoreview.live(w)
+        if running:  # one server per work folder: reuse it
+            link = autoreview.url(running)
+            print(f"Review mode is already running: {link}")
+            if not a.no_open and not running.get("watching"):
+                autoreview.open_browser(link)
+            return
     if (w / "privacy" / "flags.json").exists():
         write_report(w)
     decisions.sync_privacy(w)
@@ -345,7 +371,12 @@ def cmd_review(a) -> None:
     print(summary(w, m))
     if a.summary:
         return
-    serve(w, a.port, open_browser=not a.no_open)
+    serve(
+        w,
+        a.port,
+        open_browser=not a.no_open,
+        idle_s=autoreview.idle_seconds() if a.background else None,
+    )
 
 
 def cmd_steps(a) -> None:
@@ -493,12 +524,21 @@ def main(argv: list[str] | None = None) -> None:
             "`studio make` applies them. See docs/review.md."
         ),
     )
-    s.add_argument("workdir")
+    s.add_argument("workdir", nargs="?")
     s.add_argument("--port", type=int, default=0)
     s.add_argument("--no-open", action="store_true", help="don't open the browser")
     s.add_argument(
-        "--summary", action="store_true", help="print what needs you (and the page's paths) and exit"
+        "--summary",
+        action="store_true",
+        help="print what needs you, and the new requests from the page, and exit",
     )
+    s.add_argument(
+        "--handled", action="store_true", help="mark the page's requests handled (after picking them up)"
+    )
+    s.add_argument(
+        "--stop", action="store_true", help="stop review mode for this work folder (or, without one, all)"
+    )
+    s.add_argument("--background", action="store_true", help=argparse.SUPPRESS)  # review mode's own server
     s.set_defaults(fn=cmd_review)
 
     s = sub.add_parser("steps", help="list the steps")
