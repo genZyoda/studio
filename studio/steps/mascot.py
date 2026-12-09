@@ -47,7 +47,14 @@ DEFAULTS = {"fps": 15, "size": 512, "chunk_seconds": 20, "driving_height": 360}
 LIPSYNC_DEFAULTS = {
     "fps": 30,
     "size": 512,
-    "bob_px": 8,  # head lift at full voice, in track pixels (0 turns the bob off)
+    # The mouth's look: one named style (lipsync.MOUTH_STYLES: current, mild, subtle, very-subtle),
+    # and any lever on its own over it (None: the style's). See lipsync.MOUTH_LEVERS.
+    "mouth_style": "current",
+    "mouth_set": None,  # which drawings: "full" or "gentle" (opened far less)
+    "mouth_range": None,  # "full", "no-wide" (never the widest mouth) or "small"
+    "mouth_hold": None,  # frames a mouth stays before it may change
+    "mouth_fade": None,  # frames of crossfade between mouths (0: hard cut)
+    "bob_px": None,  # head lift at full voice, in track pixels (0 turns the bob off)
     "cue_seconds": 60,  # Rhubarb reads the audio in pieces of at most this long...
     "cue_jobs": 6,  # ...this many at a time
     "recognizer": "pocketSphinx",  # English, uses the transcript; "phonetic": any language, ~20x cheaper
@@ -101,6 +108,19 @@ def mascot_spec(name: str) -> tuple[Path, dict]:
     return d, spec
 
 
+MOUTH_KEYS = ("mouth_style", "mouth_set", "mouth_range", "mouth_hold", "mouth_fade", "bob_px")
+
+
+def mouth_look(s: dict) -> dict:
+    """The mouth's levers from the settings: the style, with any lever set on its own over it."""
+    over = {"set": s["mouth_set"], "range": s["mouth_range"], "hold": s["mouth_hold"]}
+    over |= {"fade": s["mouth_fade"], "bob": s["bob_px"]}
+    try:
+        return lipsync_rules.mouth_look(s["mouth_style"], over)
+    except ValueError as e:
+        raise SystemExit(f"mascot: {e}") from None
+
+
 def _settings(w: Work) -> dict:
     mode = mascot_mode(w)
     base = LIPSYNC_DEFAULTS if mode == "lipsync" else DEFAULTS
@@ -115,6 +135,7 @@ def _settings(w: Work) -> dict:
         own = [d / f for f in (spec.get("mouths") or {}).values()]
         return {
             **s,
+            "mouth": mouth_look(s),
             "mode": mode,
             "name": name,
             "dir": str(d),
@@ -405,13 +426,20 @@ def _params(w: Work) -> dict:
     st = _settings(w)
     parts = {"parts": sorted(_enabled_parts(w) or [])}
     if st["mode"] == "lipsync":
-        keys = ("mode", "name", *(k for k in LIPSYNC_DEFAULTS if k != "cue_jobs"))  # cue_jobs: speed only
+        # cue_jobs: speed only. The mouth's look goes in as its resolved levers, and only when it
+        # differs from the original look, so a workdir made before the levers existed stays done.
+        keys = ("mode", "name", *(k for k in LIPSYNC_DEFAULTS if k not in ("cue_jobs", *MOUTH_KEYS)))
+        look = dict(st["mouth"])
+        bob = look.pop("bob")
+        original = {k: v for k, v in lipsync_rules.MOUTH_STYLES["current"].items() if k != "bob"}
         return (
             {k: st[k] for k in keys}
+            | {"bob_px": bob}
+            | ({"mouth": look} if look != original else {})
             | parts
             | {
                 "mouths": st["spec"].get("mouths"),
-                "mouth_poses": st["spec"].get("mouth_poses", lipsync_rules.MOUTH_POSES),
+                "mouth_poses": lipsync_step.mouth_poses(st["spec"], st["mouth"]["set"]),
                 "versions": [lipsync_step.MOUTHS_VERSION, lipsync_step.CUES_VERSION],
             }
         )

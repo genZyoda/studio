@@ -36,7 +36,25 @@ ENV_RATE = 3000  # Hz: plenty for a loudness envelope
 # ----------------------------------------------------------------------------- the mouth set
 
 
-def mouth_spec(mdir: Path, spec: dict) -> dict:
+def mouth_poses(spec: dict, mouth_set: str = "full") -> dict:
+    """The LivePortrait poses of a mouth set: mascot.json's "mouth_poses" for the full set (else
+    the built-in ones), and "mouth_sets": {"<set>": {...}} for the others."""
+    if mouth_set == "full":
+        poses = spec.get("mouth_poses", lipsync.MOUTH_POSES)
+    else:
+        poses = (spec.get("mouth_sets") or {}).get(mouth_set, lipsync.MOUTH_SETS[mouth_set])
+    missing = [k for k in lipsync.MOUTHS if k != "X" and k not in poses]
+    if missing:
+        raise SystemExit(f"mascot.json: the {mouth_set} mouth poses are missing {', '.join(missing)}")
+    return poses
+
+
+def mouths_dir(mdir: Path, mouth_set: str = "full") -> Path:
+    """Where a generated mouth set is kept: mouths/ for the full set, mouths-<set>/ for the others."""
+    return mdir / ("mouths" if mouth_set == "full" else f"mouths-{mouth_set}")
+
+
+def mouth_spec(mdir: Path, spec: dict, mouth_set: str = "full") -> dict:
     """What the generated mouth set depends on (also how it's named in mouths.json)."""
     image = mdir / spec["image"]
     still = mdir / spec["still"] if spec.get("still") else None
@@ -44,7 +62,7 @@ def mouth_spec(mdir: Path, spec: dict) -> dict:
         "v": MOUTHS_VERSION,
         "image": file_fingerprint(image),
         "still": file_fingerprint(still) if still else "",
-        "poses": spec.get("mouth_poses", lipsync.MOUTH_POSES),
+        "poses": mouth_poses(spec, mouth_set),
     }
 
 
@@ -61,20 +79,21 @@ def own_mouths(mdir: Path, spec: dict) -> dict[str, Path] | None:
     return {k: mdir / m[k] for k in lipsync.MOUTHS}
 
 
-def ensure_mouths(mdir: Path, spec: dict, log: Path) -> dict[str, Path]:
+def ensure_mouths(mdir: Path, spec: dict, log: Path, mouth_set: str = "full") -> dict[str, Path]:
     """The mascot's mouth drawings: its own, the set made earlier, or a new set made now."""
     own = own_mouths(mdir, spec)
     if own:
         return own
-    out = mdir / "mouths"
-    want = mouth_spec(mdir, spec)
+    out = mouths_dir(mdir, mouth_set)
+    want = mouth_spec(mdir, spec, mouth_set)
     files = {k: out / f"{k}.png" for k in lipsync.MOUTHS}
     if read_json(out / "mouths.json", {}) == want and all(p.exists() for p in files.values()):
         return files
     t = config.tools()
     if not (t.liveportrait_dir and t.liveportrait_python):
         raise SystemExit(
-            f"mascot: no mouth set in {out} yet, and making one needs LivePortrait "
+            f"mascot: no {'' if mouth_set == 'full' else mouth_set + ' '}mouth set in {out} yet, "
+            "and making one needs LivePortrait "
             "(set STUDIO_LIVEPORTRAIT_DIR and STUDIO_LIVEPORTRAIT_PYTHON), "
             "or list your own drawings under 'mouths' in mascot.json"
         )
@@ -263,21 +282,39 @@ def _mouth_frames(w: Work, mouths: dict[str, Path], size: int, bob: int) -> dict
     return out
 
 
+def mouth_track(shapes: list[str], lifts: list[int], fade: int, frames: dict[str, list[bytes]], size: int):
+    """The track's raw frames in order: each frame's mouth at its lift, and the in-between frames
+    of a crossfade blended once and reused (a handful of distinct blends in a whole video)."""
+    planes = (size * size, size * size // 4, size * size // 4)
+    blends: dict[tuple[str, str, int, int], bytes] = {}
+    for (a, b, step), lift in zip(lipsync.fade_mouths(shapes, fade), lifts, strict=True):
+        if not step:
+            yield frames[b][lift]
+            continue
+        key = (a, b, step, lift)
+        if key not in blends:
+            blends[key] = lipsync.mix_frames(
+                frames[a][lift], frames[b][lift], lipsync.fade_weight(step, fade), planes
+            )
+        yield blends[key]
+
+
 def run_lipsync(w: Work, st: dict, tl: dict, parts: set[str] | None) -> dict:
     mdir = w / "mascot"
     mdir.mkdir(parents=True, exist_ok=True)
-    mascot_dir, spec = Path(st["dir"]), st["spec"]
-    mouths = ensure_mouths(mascot_dir, spec, w.log("mascot"))
+    mascot_dir, spec, look = Path(st["dir"]), st["spec"], st["mouth"]
+    mouths = ensure_mouths(mascot_dir, spec, w.log("mascot"), look["set"])
     chunks = cues_for(w, st, tl, parts)
-    fps, size, bob = st["fps"], st["size"], st["bob_px"]
+    fps, size, bob = st["fps"], st["size"], look["bob"]
     total = tl["duration"]
-    shapes = lipsync.frame_mouths(chunks, total, fps)
+    shapes = lipsync.frame_mouths(chunks, total, fps, lipsync.MOUTH_RANGES[look["range"]])
+    shapes = lipsync.hold_mouths(shapes, look["hold"])
     lifts = lipsync.bob_offsets(_loudness(w, len(shapes), fps), bob) if bob else [0] * len(shapes)
     frames = _mouth_frames(w, mouths, size, bob)
 
     def feed(pipe) -> None:
-        for k, lift in zip(shapes, lifts, strict=True):
-            pipe.write(frames[k][lift])
+        for frame in mouth_track(shapes, lifts, look["fade"], frames, size):
+            pipe.write(frame)
 
     track = mdir / "track.mp4"
     part = track.with_suffix(".part.mp4")
