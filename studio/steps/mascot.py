@@ -47,7 +47,7 @@ LIPSYNC_DEFAULTS = {
     "bob_px": 8,  # head lift at full voice, in track pixels (0 turns the bob off)
     "cue_seconds": 60,  # Rhubarb reads the audio in pieces of at most this long...
     "cue_jobs": 6,  # ...this many at a time
-    "recognizer": "pocketSphinx",  # English; "phonetic" for other languages
+    "recognizer": "pocketSphinx",  # English, uses the transcript; "phonetic": any language, ~20x cheaper
 }
 LP_DEFAULTS = {
     "flag_crop_driving_video": True,

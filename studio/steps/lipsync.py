@@ -69,7 +69,7 @@ def ensure_mouths(mdir: Path, spec: dict, log: Path) -> dict[str, Path]:
     out = mdir / "mouths"
     want = mouth_spec(mdir, spec)
     files = {k: out / f"{k}.png" for k in lipsync.MOUTHS}
-    if read_json(out / "mouths.json") == want and all(p.exists() for p in files.values()):
+    if read_json(out / "mouths.json", {}) == want and all(p.exists() for p in files.values()):
         return files
     t = config.tools()
     if not (t.liveportrait_dir and t.liveportrait_python):
@@ -184,10 +184,23 @@ def cues_for(w: Work, st: dict, tl: dict, parts: set[str] | None) -> list[tuple[
         txt.write_text(dialog + "\n")
         todo.append((wav, txt, out))
 
-    # Rhubarb is single-threaded and small (~200 MB): a few run side by side.
+    # One thread each (~200 MB; Rhubarb's default is a thread, and a decoder, per core), a few
+    # side by side. pocketSphinx with the transcript is the accurate one (~2.3 CPU-seconds per
+    # second of audio under Rosetta); "phonetic" is ~20x cheaper and ignores the transcript.
     runs = []
     for wav, txt, out in todo:
-        cmd = [t.rhubarb, "-q", "-f", "json", "-r", st["recognizer"], "--extendedShapes", "GHX"]
+        cmd = [
+            t.rhubarb,
+            "-q",
+            "--threads",
+            "1",
+            "-f",
+            "json",
+            "-r",
+            st["recognizer"],
+            "--extendedShapes",
+            "GHX",
+        ]
         if txt.read_text().strip():
             cmd += ["-d", str(txt)]  # the transcript: Rhubarb recognises far better knowing the words
         runs.append(([*cmd, "-o", str(out.with_suffix(".part.json")), str(wav)], out.with_suffix(".log")))

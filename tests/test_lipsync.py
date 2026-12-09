@@ -245,3 +245,28 @@ def test_run_many_stops_the_others_when_one_fails(tmp_path):
     time.sleep(0.5)
     with pytest.raises(ProcessLookupError):
         os.kill(int(pid_file.read_text()), 0)
+
+
+def test_a_new_mouth_set_needs_liveportrait_or_drawings(tmp_path, monkeypatch):
+    import dataclasses
+
+    from studio.steps import lipsync as lipsync_step
+
+    d = tmp_path / "m"
+    d.mkdir()
+    (d / "open.png").write_bytes(b"not really a png")
+    real = config.tools()
+    monkeypatch.setattr(
+        config, "tools", lambda: dataclasses.replace(real, liveportrait_dir=None, liveportrait_python=None)
+    )
+    with pytest.raises(SystemExit, match="no mouth set"):
+        lipsync_step.ensure_mouths(d, {"image": "open.png"}, tmp_path / "log.txt")
+    # A set made earlier for these same images is reused without LivePortrait.
+    spec = {"image": "open.png"}
+    (d / "mouths").mkdir()
+    for k in lipsync.MOUTHS:
+        (d / "mouths" / f"{k}.png").write_bytes(b"x")
+    write_json(d / "mouths" / "mouths.json", lipsync_step.mouth_spec(d, spec))
+    assert set(lipsync_step.ensure_mouths(d, spec, tmp_path / "log.txt")) == set(lipsync.MOUTHS)
+    with pytest.raises(SystemExit, match="missing"):
+        lipsync_step.ensure_mouths(d, {"image": "open.png", "mouths": {"X": "a.png"}}, tmp_path / "log.txt")
