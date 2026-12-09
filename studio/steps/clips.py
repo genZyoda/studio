@@ -259,7 +259,7 @@ register(
             "burned": render_settings(w)["burn_captions"],
             "replace": replacements(w),
             # Only when it applies, so clips without the camera layout keep their fingerprint.
-            **({"vertical": "camera-above"} if camera_vertical(w) else {}),
+            **({"vertical": "camera-above-4x3"} if camera_vertical(w) else {}),
         },
         heavy=True,
         need_gb=2.0,
