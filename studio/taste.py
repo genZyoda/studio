@@ -33,6 +33,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -94,28 +95,25 @@ def wrangler() -> str | None:
     return shutil.which("wrangler")
 
 
-def _env() -> dict:
+@contextlib.contextmanager
+def _wrangler_env():
     """wrangler's environment: never its own log files (they'd keep the owner's words for 30
-    days), and the owner's account when they have more than one."""
+    days), and the owner's account when they have more than one. Older wrangler ignores
+    WRANGLER_WRITE_LOGS, so its logs go to a folder of this call's own, removed afterwards."""
+    logs = tempfile.mkdtemp(prefix="wrangler-logs-", dir=home())
     env = {
         **os.environ,
         "WRANGLER_WRITE_LOGS": "false",
         "WRANGLER_SEND_METRICS": "false",
-        # Older wrangler ignores WRANGLER_WRITE_LOGS: its logs go to a folder removed after each call.
-        "WRANGLER_LOG_PATH": str(_log_dir()),
+        "WRANGLER_LOG_PATH": logs,
     }
     account = config.user_settings_quiet().taste_account
     if account:
         env["CLOUDFLARE_ACCOUNT_ID"] = account
-    return env
-
-
-def _log_dir() -> Path:
-    return home() / "wrangler-logs"
-
-
-def _drop_logs() -> None:
-    shutil.rmtree(_log_dir(), ignore_errors=True)
+    try:
+        yield env
+    finally:
+        shutil.rmtree(logs, ignore_errors=True)
 
 
 def _error_line(text: str) -> str:
@@ -217,7 +215,7 @@ def scrubber():
     return scrub
 
 
-TEXT_COLUMNS = ("item", "transcript", "reason", "comment", "name")
+TEXT_COLUMNS = ("item", "transcript", "reason", "comment", "name", "by")
 JSON_COLUMNS = ("proposal", "result")
 
 
@@ -234,6 +232,12 @@ def _scrubbed(tables: dict[str, list[dict]]) -> dict[str, list[dict]]:
     return tables
 
 
+def video_id(w: Work) -> str:
+    """The video's id in the dataset: its folder's name, private spans masked (a folder is named
+    after the recording, which can hold a private term)."""
+    return scrubber()(w.path.name)
+
+
 def _num(x: object) -> float | None:
     return float(x) if isinstance(x, (int, float)) and not isinstance(x, bool) else None
 
@@ -247,7 +251,7 @@ def rows(w: Work) -> dict[str, list[dict]]:
     from .steps import state
     from .steps.render import _settings as render_settings
 
-    vid = w.path.name
+    vid = video_id(w)
     words = _phrases(w)
     m = rp.build(w, with_states=False)
     plan = w.plan
@@ -483,10 +487,13 @@ def sync(w: Work, full: bool = False, flush_now: bool = True, patient: bool = Fa
     """Queue the rows that changed since the last sync (all of them with full), then flush."""
     if not db_name():
         return {"queued": 0, "sent": 0, "error": "taste_db isn't set"}
-    vid = w.path.name
+    vid = video_id(w)
     with _locked():
-        state_file = home() / "state" / f"{vid}.json"
+        state_file = home() / "state" / f"{_id(w.path.name)}.json"  # local, and still never the name
         state_file.parent.mkdir(exist_ok=True, mode=0o700)
+        legacy = home() / "state" / f"{w.path.name}.json"  # before the name was hashed
+        if legacy.exists() and not state_file.exists():
+            legacy.rename(state_file)
         old = read_json(state_file, {}) if state_file.exists() else {}
         q = home() / "queue.jsonl"
         current = rows(w)
@@ -565,20 +572,20 @@ def _execute_file(sql: str) -> tuple[bool, str]:
     path = home() / f"flush-{os.getpid()}-{threading.get_ident()}.sql"
     _write_private(path, sql)
     try:
-        r = subprocess.run(
-            [bin_, "d1", "execute", name, "--remote", "--file", str(path), "--yes"],
-            cwd=str(home()),
-            capture_output=True,
-            text=True,
-            timeout=WRANGLER_TIMEOUT,
-            stdin=subprocess.DEVNULL,
-            env=_env(),
-        )
+        with _wrangler_env() as env:
+            r = subprocess.run(
+                [bin_, "d1", "execute", name, "--remote", "--file", str(path), "--yes"],
+                cwd=str(home()),
+                capture_output=True,
+                text=True,
+                timeout=WRANGLER_TIMEOUT,
+                stdin=subprocess.DEVNULL,
+                env=env,
+            )
     except (OSError, subprocess.TimeoutExpired) as e:
         return False, f"wrangler didn't finish ({type(e).__name__})"
     finally:
         path.unlink(missing_ok=True)
-        _drop_logs()
     if r.returncode != 0:
         return False, f"wrangler exited {r.returncode}: {_error_line((r.stderr or '') + (r.stdout or ''))}"
     return True, ""
@@ -608,6 +615,7 @@ def flush(patient: bool = False) -> dict:
         q = home() / "queue.jsonl"
         lines = q.read_text().splitlines() if q.exists() else []
         if not lines:
+            (home() / "last-error.json").unlink(missing_ok=True)  # nothing left that could fail
             return {"sent": 0, "error": None}
         sent = 0
         error = None
@@ -750,19 +758,18 @@ def query(sql: str) -> list[dict]:
         raise SystemExit("taste: set taste_db (and taste_wrangler if wrangler isn't on PATH) in "
                          f"{config.user_config_file()}")  # fmt: skip
     try:
-        r = subprocess.run(
-            [bin_, "d1", "execute", name, "--remote", "--json", "--yes", "--command", sql],
-            cwd=str(home()),
-            capture_output=True,
-            text=True,
-            timeout=WRANGLER_TIMEOUT,
-            stdin=subprocess.DEVNULL,
-            env=_env(),
-        )
+        with _wrangler_env() as env:
+            r = subprocess.run(
+                [bin_, "d1", "execute", name, "--remote", "--json", "--yes", "--command", sql],
+                cwd=str(home()),
+                capture_output=True,
+                text=True,
+                timeout=WRANGLER_TIMEOUT,
+                stdin=subprocess.DEVNULL,
+                env=env,
+            )
     except (OSError, subprocess.TimeoutExpired) as e:
         raise SystemExit(f"taste: wrangler didn't finish ({type(e).__name__})") from None
-    finally:
-        _drop_logs()
     if r.returncode != 0:
         raise SystemExit(f"taste: wrangler exited {r.returncode}: {_error_line(r.stderr + r.stdout)}")
     try:

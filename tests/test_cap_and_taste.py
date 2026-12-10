@@ -402,6 +402,13 @@ def test_private_spans_are_masked_in_every_text_field(tmp_path, fake_db, monkeyp
     assert "[email]" in dump and con.execute("SELECT name FROM videos").fetchone() == (
         "[private term 1] launch",
     )
+    # A folder named after the recording: its name is masked in every id too.
+    named = Work(w.path.rename(w.path.with_name("zebracorn-demo")))
+    taste.sync(named)
+    ids = [i for t in ("videos", "proposals", "decisions") for (i, v) in con.execute(
+        f"SELECT id, {'id' if t == 'videos' else 'video_id'} FROM {t}") for i in (i, v)]  # fmt: skip
+    assert "[private term 1]-demo" in ids and not any("zebracorn" in str(i).lower() for i in ids)
+    assert not list((taste.home() / "state").glob("*zebracorn*"))
 
 
 def test_full_resync_of_one_video_keeps_the_others_queue(tmp_path, fake_db, monkeypatch):
@@ -447,7 +454,7 @@ def test_an_automatic_flush_waits_after_a_failure(tmp_path, fake_db, monkeypatch
     assert "last failure: wrangler exited 1" in capsys.readouterr().out
     monkeypatch.delenv("FAKE_OFFLINE")
     assert taste.flush()["error"] is None and taste.last_error() is None
-    assert not (taste.home() / "wrangler-logs").exists()  # wrangler's log folder is removed after each call
+    assert not list(taste.home().glob("wrangler-logs*"))  # wrangler's log folder is removed after each call
 
 
 def test_a_half_written_or_odd_meta_file_is_never_shared(tmp_path):
