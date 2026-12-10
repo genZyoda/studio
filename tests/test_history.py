@@ -191,3 +191,17 @@ def test_the_long_cut_version_is_a_hard_link_where_possible(tmp_path):
     _render(w, b"linked")
     history.snapshot(w, "render")
     assert os.stat(w / "out" / "video.mp4").st_ino == os.stat(history.version_file(w, "main", 1)).st_ino
+
+
+def test_a_project_made_before_history_adopts_what_it_holds_as_v1(tmp_path):
+    w = _work(tmp_path, {"edit": _plan()})
+    _render(w, b"old render")
+    write_json(w.done_file("render"), {"outputs": ["out/video.mp4"]})
+    _clips(w, {"a": b"clip a"})
+    history.adopt(w)
+    doc = history.load(w)["videos"]
+    assert [e["v"] for e in doc["main"]] == [1] and [e["v"] for e in doc["clip-a"]] == [1]
+    assert doc["main"][0]["reason"] == "made before history was kept"
+    _render(w, b"newer")
+    history.adopt(w)  # once only
+    assert len(history.load(w)["videos"]["main"]) == 1

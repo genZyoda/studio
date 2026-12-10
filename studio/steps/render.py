@@ -126,7 +126,9 @@ def _delogo_chain(boxes: list[dict], t0: float, t1: float) -> list[str]:
         on = media.between(spans)
         chain.append(f"delogo=x={b['x']}:y={b['y']}:w={b['w']}:h={b['h']}:show=0:enable='{on}'")
         if b.get("style") == "red":
-            chain.append(f"drawbox=x={b['x']}:y={b['y']}:w={b['w']}:h={b['h']}:color=0xd6283a@0.82:t=fill:enable='{on}'")
+            chain.append(
+                f"drawbox=x={b['x']}:y={b['y']}:w={b['w']}:h={b['h']}:color=0xd6283a@0.82:t=fill:enable='{on}'"
+            )
     return chain
 
 

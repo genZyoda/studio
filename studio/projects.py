@@ -47,6 +47,8 @@ def _link(w: Work, d: Path) -> str | None:
 
 
 def listing(w: Work) -> list[dict]:
+    for src in root(w).glob("*/source.json"):  # projects made before history: their videos as v1
+        history.adopt(Work(src.parent), background=True)
     out = []
     for p in history.all_projects(root(w)):
         d = root(w) / p["name"]

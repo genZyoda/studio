@@ -189,7 +189,7 @@ def _duration(video: Path) -> float | None:
         return None
 
 
-def snapshot(w: Work, step: str, posters: bool = True) -> list[dict]:
+def snapshot(w: Work, step: str, posters: bool = True, reason: str | None = None) -> list[dict]:
     """Record a new version of each video `step` changed. Returns the versions added."""
     if step == "render":
         targets = [("main", [_main_file(w)], True)]
@@ -202,6 +202,8 @@ def snapshot(w: Work, step: str, posters: bool = True) -> list[dict]:
         return []
     live = read_live(w)
     make = live.get("make") or {}
+    if make.get("status") != "running" or reason:
+        make = {}  # a version made outside a make (studio step, or adopted) isn't that make's
     added = []
     with _lock:
         doc = load(w)
@@ -236,9 +238,9 @@ def snapshot(w: Work, step: str, posters: bool = True) -> list[dict]:
                     entry["poster"] = _rel(w, vdir / p)
             if make.get("id"):
                 entry["make"] = make["id"]
-            if make.get("reason"):
-                entry["reason"] = make["reason"]
-            if make.get("status") == "running":
+            if reason or make.get("reason"):
+                entry["reason"] = reason or make["reason"]
+            if make:
                 ran = list(make.get("ran") or [])
                 entry["reran"] = ran + ([step] if step not in ran else [])
             entries.append(entry)
@@ -248,6 +250,31 @@ def snapshot(w: Work, step: str, posters: bool = True) -> list[dict]:
     for a in added:
         event(w, "version", video=a["video"], v=a["v"])
     return added
+
+
+_adopting: set[str] = set()
+
+
+def adopt(w: Work, background: bool = False) -> None:
+    """A project made before history existed: record what it holds now as each video's first
+    version (once; a project with history/versions.json is left alone)."""
+    if (hdir(w) / "versions.json").exists() or str(w.path) in _adopting:
+        return
+    _adopting.add(str(w.path))
+
+    def run() -> None:
+        try:
+            if w.done_file("render").exists():
+                snapshot(w, "render", reason="made before history was kept")
+            if (w / "clips" / "clips.json").exists():
+                snapshot(w, "clips", reason="made before history was kept")
+        except Exception:  # best effort: the views work without it
+            pass
+
+    if background:
+        threading.Thread(target=run, daemon=True).start()
+    else:
+        run()
 
 
 def _prune(w: Work, entries: list[dict], keep: int) -> None:
