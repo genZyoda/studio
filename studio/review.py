@@ -256,6 +256,7 @@ def serve(
             }
 
         def _page(self):
+            seen["poll"] = time.time()  # a page just opened counts as watched before its first poll
             from . import stills
             from .review_page import build, page_html
 
@@ -338,8 +339,12 @@ def serve(
         # The bookmark follows the video being reviewed now: another folder's review server
         # holding it is stopped, unless its page is open (then this page gets a free port).
         older = autoreview.holder(config.studio_root(), want, w) if want else None
-        if older is not None and (autoreview.live(older) or {}).get("watching"):
-            older = None
+        if older is not None:
+            info = autoreview.live(older) or {}
+            # Only a server that answered, and said no page is open, gives the port up; a busy
+            # one (no answer) or one whose page is open keeps it.
+            if "rev" not in info or info.get("watching", True):
+                older = None
         if older is not None and autoreview.stop(older):
             for _ in range(20):
                 try:

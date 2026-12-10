@@ -475,7 +475,7 @@ def test_an_open_review_page_keeps_the_bookmark(tmp_path, monkeypatch):
     from studio import autoreview
 
     monkeypatch.setattr(autoreview, "holder", lambda root, port, mine: tmp_path)
-    monkeypatch.setattr(autoreview, "live", lambda w: {"watching": True})
+    monkeypatch.setattr(autoreview, "live", lambda w: {"watching": True, "rev": "x"})
     stopped = []
     monkeypatch.setattr(autoreview, "stop", lambda w: stopped.append(w) or True)
     import socket
@@ -501,3 +501,35 @@ def test_an_open_review_page_keeps_the_bookmark(tmp_path, monkeypatch):
         time.sleep(0.05)
     s.close()
     assert stopped == [] and not any(f":{port}/" in p for p in printed if "token=" in p)
+
+
+def test_a_busy_review_server_keeps_the_bookmark(tmp_path, monkeypatch):
+    from studio import autoreview
+
+    monkeypatch.setattr(autoreview, "holder", lambda root, port, mine: tmp_path)
+    monkeypatch.setattr(autoreview, "live", lambda w: {"watching": False})  # no answer: busy, not gone
+    stopped = []
+    monkeypatch.setattr(autoreview, "stop", lambda w: stopped.append(w) or True)
+    import socket
+    import threading
+
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    s.listen()
+    port = s.getsockname()[1]
+    cfg = tmp_path / "cfg.toml"
+    cfg.write_text(f"review_port = {port}\n")
+    monkeypatch.setenv("STUDIO_CONFIG", str(cfg))
+    monkeypatch.setenv("STUDIO_NO_COMMENT_HOOK", "1")
+    w = _work(tmp_path, {"edit": _plan()})
+    printed = []
+    monkeypatch.setattr(review, "print", lambda *a, **k: printed.append(a[0]), raising=False)
+    threading.Thread(
+        target=review.serve, args=(w,), kwargs={"open_browser": False, "register": False}, daemon=True
+    ).start()
+    for _ in range(100):
+        if any("token=" in p for p in printed):
+            break
+        time.sleep(0.05)
+    s.close()
+    assert stopped == []
