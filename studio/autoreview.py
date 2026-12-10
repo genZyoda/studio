@@ -202,7 +202,7 @@ def start(w: Work, wait: float = 20.0, open_page: bool = True, quiet: bool = Fal
         return info
     if info:
         if info.get("watching"):
-            print(f"Review mode: the open page reloads with this render ({url(info)})")
+            print(f"Review mode: the open page offers this render when it's ready ({url(info)})")
         else:
             print(f"Review mode: opening {url(info)}")
             open_browser(url(info))

@@ -803,7 +803,7 @@ if(served){
   let rev=D.rev||null,reqsRev=null;
   const refreshReqs=()=>fetch(api('/api/requests')).then(r=>r.ok?r.json():null).then(j=>{if(!j||!Array.isArray(j.requests))return;mergeReq(j.requests);
     const typing=document.activeElement&&document.activeElement.tagName==='TEXTAREA';if(!busy())renderAll();else{renderComments();if(!typing)renderDrawer()}}).catch(()=>{});
-  const busy=()=>{const a=document.activeElement;return(a&&a.tagName==='TEXTAREA')||Object.values(drafts).some(d=>d.text&&d.text.replace(/^At [0-9:]+: $/,'').trim())||(V&&!V.paused)||(S&&!S.paused)||!!drawing||inflight>0};
+  const busy=()=>{const a=document.activeElement;return(a&&a.tagName==='TEXTAREA')||Object.values(drafts).some(d=>d.text&&d.text.replace(/^At [0-9:]+: $/,'').trim())||(V&&!V.paused)||(S&&!S.paused)||[...document.querySelectorAll('#clips video')].some(x=>!x.paused)||!!drawing||inflight>0};
   setInterval(()=>{fetch(api('/api/version')).then(r=>r.ok?r.json():null).then(j=>{if(!j)return;
     if(j.reqs!==undefined){if(reqsRev!==null&&j.reqs!==reqsRev)refreshReqs();reqsRev=j.reqs}
     if(j.rendering!==undefined&&j.rendering!==D.rendering){D.rendering=j.rendering;renderBanners()}
