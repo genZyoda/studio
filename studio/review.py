@@ -29,7 +29,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import autoreview, comment_hook, config, decisions, owner_requests
+from . import autoreview, comment_hook, config, decisions, owner_requests, taste
 from .workdir import Work
 
 # Files the page may load, by folder in the work folder (names only: no "/" or leading dot).
@@ -83,6 +83,7 @@ def serve(
     token = page_token(w)
     cookie_name = "studio_review_" + hashlib.sha256(token.encode()).hexdigest()[:12]
     hook = comment_hook.Dispatcher(w)
+    keep = taste.Syncer(w)  # the owner's taste dataset, when taste_db is set
     priv = (w / "privacy").resolve()
     screen = Path(w.source["screen"])
     seen = {"any": time.time(), "poll": 0.0}
@@ -227,11 +228,13 @@ def serve(
                 if not saved:
                     return self.send_error(HTTPStatus.BAD_REQUEST)
                 hook.poke()  # the owner's comment command runs once they stop typing
+                keep.poke()
                 return self._json({"ok": True, "request": saved, "requests": owner_requests.load(w)})
             if path == "/api/request/remove":  # take back a comment nobody picked up yet
                 rid = body.get("id")
                 if not isinstance(rid, str) or not owner_requests.remove(w, [rid], only_new=True):
                     return self.send_error(HTTPStatus.BAD_REQUEST)
+                keep.poke()
                 return self._json({"ok": True, "requests": owner_requests.load(w)})
             if path == "/api/decisions":  # privacy choices only (the standalone report)
                 flags = body.get("flags")
@@ -240,8 +243,10 @@ def serve(
                 doc = decisions.load(w)
                 doc["privacy"] = {**(doc.get("privacy") or {}), **flags}
                 decisions.save(w, doc)
+                keep.poke()
                 return self._json({"ok": True})
             decisions.save(w, body)
+            keep.poke()
             self._json({"ok": True, **self._state()})
 
         def _state(self) -> dict:
@@ -339,6 +344,7 @@ def serve(
     httpd.daemon_threads = True
     if owner_requests.undispatched(w):  # comments saved while no command could run
         hook.poke()
+    keep.poke()  # catch the dataset up with anything saved while no server ran
     url = f"http://127.0.0.1:{httpd.server_address[1]}/?token={token}"
     if register:
         autoreview.write_registry(w, httpd.server_address[1], token)
@@ -374,6 +380,7 @@ def serve(
     finally:
         stopping.set()
         hook.cancel()
+        keep.cancel()
         httpd.server_close()
         if register:
             autoreview.clear_registry(w)

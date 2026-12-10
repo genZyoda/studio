@@ -124,9 +124,20 @@ Outputs: `out/video.mp4` (1080p, H.264 on VideoToolbox, -14 LUFS) and `out/video
 
 ## Steps
 
-`prep-audio → transcribe → silence → timeline → audio → captions → privacy-scan → look →
+`prep-audio → transcribe → cap → silence → timeline → audio → captions → privacy-scan → look →
 privacy-report → mascot → render → clips → thumbnails → kit` (`look` runs only while a plan is
-being requested)
+being requested; `cap` only for Cap recordings)
+
+**Cap's own AI output.** When a Cap recording has been shared, Cap has already transcribed it and
+written a title, a summary and chapters. The `cap` step fetches them (two small downloads per
+take, a couple of seconds) into `cap/`, moved onto the source timeline when several takes are
+joined (`offsets.json` beside the source). They're the first draft for everything that isn't a
+cut: the plan request's chapters, description and clip candidates, the kit when the plan has
+none, and `cap/summary.md` and `cap/transcript.vtt` for a writer. Word-level Whisper still decides
+every cut. A recording that was never shared falls back cleanly.
+
+**Taste.** Every review choice can be kept as training data for the owner's editing taste, in a
+database of their own: see [docs/taste.md](docs/taste.md).
 
 Each step reads files from the work folder and writes files into it, with no hidden state, so
 the same steps can run elsewhere (a cloud runner) unchanged. The full contract, with every

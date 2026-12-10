@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import shutil
 
+from .. import cap
 from ..decisions import chosen_thumbnail
 from ..timeline import fmt_clock, to_program
 from ..workdir import Work, read_json, write_json
@@ -18,7 +19,8 @@ from .render import _settings as render_settings
 
 def chapters(w: Work, tl: dict) -> list[tuple[float, str]]:
     out = []
-    for c in w.plan.get("chapters") or []:
+    # Cap's own chapters are the first draft when the plan has none.
+    for c in w.plan.get("chapters") or cap.chapters(w):
         if "program_time" in c:
             p = float(c["program_time"])
         elif c.get("card"):
@@ -50,7 +52,7 @@ def _run(w: Work) -> None:
     if yt.get("titles"):
         lines += ["## Title options", ""] + [f"{i}. {t}" for i, t in enumerate(yt["titles"], 1)] + [""]
     ch = chapters(w, tl)
-    desc = yt.get("description", "").strip()
+    desc = yt.get("description", "").strip() or cap.description(w)
     lines += ["## Description", "", "```", desc]
     if ch:
         lines += ["", "Chapters"] + [f"{fmt_clock(p)} {t}" for p, t in ch]
@@ -139,6 +141,7 @@ register(
             w.plan_path,
             w / "clips" / "clips.json",
             w / "thumbs" / "thumbnails.json",
+            w / "cap" / "cap.json",
             *_picked_image(w),
         ],
         outputs=lambda w: [w / "kit" / "upload-kit.md"],

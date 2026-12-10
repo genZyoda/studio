@@ -1,0 +1,285 @@
+"""Cap's own transcript, summary and chapters, and the taste dataset (synthetic data only;
+wrangler is a fake script that records what it was given)."""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import stat
+import urllib.error
+
+import pytest
+
+from studio import cap, cli, decisions, owner_requests, taste
+from studio.planning import _cap_section
+from studio.steps.kit import chapters as kit_chapters
+from studio.workdir import write_json
+
+from .test_review_page import _plan, _work
+
+# ----------------------------------------------------------------------------- Cap
+
+
+def _share_page(owner="ownerAAAA1", video="videoBBBB2", summary="A made-up summary; it's short.") -> str:
+    row = summary.encode()
+    flight = (
+        '0:["x"]\n2:{"video":{"metadata":{"aiTitle":"Made-up title","summary":"$3f",'
+        '"chapters":[{"start":0,"title":"Intro"},{"start":30,"title":"Demo"},{"start":99,"title":"Past the end"}]}}}\n'
+        f"3f:T{len(row):x},{summary}"
+    )
+    return (
+        f'<html><video src="https://v.cap.so/{owner}/{video}/result.mp4"></video>'
+        f"<script>self.__next_f.push([1,{json.dumps(flight)}])</script></html>"
+    )
+
+
+VTT = "WEBVTT\n\n1\n00:00:01.000 --> 00:00:02.500\nHello there,\n\n2\n00:00:31.000 --> 00:00:33.000\nthis is the demo.\n"
+
+
+def _take(tmp_path, name, link):
+    d = tmp_path / "cap" / name
+    d.mkdir(parents=True)
+    write_json(d / "recording-meta.json", {"sharing": {"id": "x", "link": link} if link else None})
+    return d
+
+
+def test_the_share_page_gives_ids_title_summary_and_chapters():
+    page = cap.parse_share(_share_page())
+    assert page["owner"] == "ownerAAAA1" and page["video"] == "videoBBBB2"
+    assert page["title"] == "Made-up title" and page["summary"] == "A made-up summary; it's short."
+    assert [c["title"] for c in page["chapters"]] == ["Intro", "Demo", "Past the end"]
+    assert cap.parse_share("<html>nothing here</html>") == {}
+
+
+def test_joined_takes_land_on_the_source_timeline_and_unshared_ones_fall_back(tmp_path, monkeypatch):
+    a = _take(tmp_path, "one.cap", "https://cap.so/s/abcdef123")
+    _take(tmp_path, "two.cap", None)
+    w = _work(tmp_path, {"edit": _plan()})
+    (tmp_path / "offsets.json").write_text(
+        json.dumps(
+            [
+                {"take": str(a), "offset": 0.0, "duration": 60.0},
+                {"take": str(tmp_path / "cap" / "two.cap"), "offset": 60.0, "duration": 40.0},
+            ]
+        )
+    )
+    asked = []
+
+    def get(url):
+        asked.append(url)
+        return VTT if url.endswith("transcription.vtt") else _share_page()
+
+    doc = cap.fetch(w, get)
+    assert asked == ["https://cap.so/s/abcdef123", "https://v.cap.so/ownerAAAA1/videoBBBB2/transcription.vtt"]
+    one, two = doc["takes"]
+    assert one["shared"] and one["cues"] == 2 and [c["title"] for c in one["chapters"]] == ["Intro", "Demo"]
+    assert not two["shared"] and "never shared" in two["reason"]
+    assert doc["shared"] == 1
+    assert "00:00:31.000 --> 00:00:33.000" in (w / "cap" / "transcript.vtt").read_text()
+    for f in ("cap.json", "transcript.vtt", "summary.md"):
+        assert stat.S_IMODE(os.stat(w / "cap" / f).st_mode) == 0o600
+    assert stat.S_IMODE(os.stat(w / "cap").st_mode) == 0o700
+    assert cap.chapters(w) == [{"source_time": 0.0, "title": "Intro"}, {"source_time": 30.0, "title": "Demo"}]
+    assert cap.description(w) == "A made-up summary; it's short."
+
+
+def test_a_second_take_is_offset(tmp_path):
+    _take(tmp_path, "one.cap", None)
+    b = _take(tmp_path, "two.cap", "https://cap.so/s/abcdef123")
+    w = _work(tmp_path, {"edit": _plan()})
+    (tmp_path / "offsets.json").write_text(
+        json.dumps([{"take": str(tmp_path / "cap" / "one.cap"), "offset": 0, "duration": 100},
+                    {"take": str(b), "offset": 100.0, "duration": 60}])
+    )  # fmt: skip
+    cap.fetch(w, lambda u: VTT if u.endswith(".vtt") else _share_page())
+    assert [c["source_time"] for c in cap.chapters(w)] == [100.0, 130.0]
+
+
+def test_offline_or_a_strange_link_changes_nothing(tmp_path):
+    _take(tmp_path, "one.cap", "https://evil.example/s/abcdef123")
+    w = _work(tmp_path, {"edit": _plan()})
+    write_json(w / "source.json", {**w.source, "origin": str(tmp_path / "cap" / "one.cap")})
+    assert cap.fetch(w)["takes"][0]["reason"] == "never shared from Cap"  # only cap.so share links
+    write_json(
+        tmp_path / "cap" / "one.cap" / "recording-meta.json",
+        {"sharing": {"link": "https://cap.so/s/abcdef123"}},
+    )
+
+    def offline(url):
+        raise urllib.error.URLError("no network")
+
+    take = cap.fetch(w, offline)["takes"][0]
+    assert not take["shared"] and "couldn't reach Cap" in take["reason"]
+    assert cap.load(w) is None and cap.chapters(w) == [] and cap.description(w) == ""
+
+
+def test_the_plan_request_and_kit_start_from_caps_draft(tmp_path):
+    section = "\n".join(
+        _cap_section([{"shared": True, "offset": 60, "title": "T", "summary": "S", "chapters": [{"source_time": 61, "title": "C"}]}])
+    )  # fmt: skip
+    assert "## Cap's own draft" in section and "- [61] C" in section and "never from these" in section
+    assert _cap_section([{"shared": False}]) == []
+    a = _take(tmp_path, "one.cap", "https://cap.so/s/abcdef123")
+    w = _work(tmp_path, {"edit": _plan()})
+    write_json(w / "source.json", {**w.source, "origin": str(a)})
+    cap.fetch(w, lambda u: VTT if u.endswith(".vtt") else _share_page())
+    tl = {"items": [{"type": "source", "name": "main", "segments": [{"src_start": 0, "src_end": 60, "prog_start": 0}]}],
+          "duration": 60}  # fmt: skip
+    assert [t for _, t in kit_chapters(w, tl)] == ["Intro", "Demo"]
+
+
+# ----------------------------------------------------------------------------- taste
+
+
+@pytest.fixture
+def fake_db(tmp_path, monkeypatch):
+    """taste_db set, wrangler a script that runs each SQL file into a local SQLite file."""
+    db = tmp_path / "fake-d1.sqlite"
+    calls = tmp_path / "calls.txt"
+    script = tmp_path / "wrangler"
+    script.write_text(
+        f"""#!{__import__("sys").executable}
+import sqlite3, sys, json, os
+args = sys.argv[1:]
+open({str(calls)!r}, "a").write(" ".join(a if not a.endswith(".sql") else "<file>" for a in args) + "\\n")
+if os.environ.get("FAKE_OFFLINE"):
+    print("fetch failed", file=sys.stderr); sys.exit(1)
+con = sqlite3.connect({str(db)!r})
+con.execute("PRAGMA foreign_keys = ON")
+if "--file" in args:
+    con.executescript(open(args[args.index("--file") + 1]).read()); con.commit()
+else:
+    cur = con.execute(args[args.index("--command") + 1])
+    cols = [c[0] for c in cur.description]
+    print(json.dumps([{{"results": [dict(zip(cols, r)) for r in cur.fetchall()], "success": True}}]))
+"""
+    )
+    script.chmod(0o755)
+    cfg = tmp_path / "cfg.toml"
+    cfg.write_text(f'taste_db = "studio-taste-test"\ntaste_wrangler = "{script}"\n')
+    monkeypatch.setenv("STUDIO_CONFIG", str(cfg))
+    monkeypatch.setenv("STUDIO_ROOT", str(tmp_path / "root"))
+    return db, calls
+
+
+def _taste_work(tmp_path):
+    plan = _plan(
+        cuts=[{"source_in": 10, "source_out": 14, "kind": "retake", "why": "said it twice"}],
+        clips=[{"name": "hook", "source_in": 20, "source_out": 40, "post": "a post"}],
+        chapters=[{"title": "Start", "source_time": 0}, {"title": "Middle", "source_time": 30}],
+    )
+    w = _work(tmp_path, {"edit": plan})
+    write_json(
+        w / "transcript" / "words.json",
+        {"segments": [{"words": [{"start": 10.2, "end": 10.6, "word": " again"}, {"start": 21, "end": 21.4, "word": " look"}]}]},
+    )  # fmt: skip
+    return w
+
+
+def test_sql_literals_are_safe():
+    assert taste.literal("it's; -- x") == "'it''s; -- x'"
+    assert (
+        taste.literal(None) == "NULL"
+        and taste.literal(1.5) == "1.5"
+        and taste.literal(float("nan")) == "NULL"
+    )
+    assert taste.literal("a\x00b") == "'ab'"
+    with pytest.raises(KeyError):
+        taste.statement({"op": "upsert", "table": "sqlite_master", "row": {}})
+
+
+def test_sync_upserts_with_stable_ids_and_deletes_what_was_taken_back(tmp_path, fake_db):
+    db, calls = fake_db
+    w = _taste_work(tmp_path)
+    r = owner_requests.add(w, {"text": "Bring this cut back: it's the good take", "item": "cut:0"})
+    decisions.save(w, {"clips": {"hook": "drop"}})
+    first = taste.sync(w)
+    assert first["error"] is None and first["sent"] == first["queued"] > 0 and taste.pending() == 0
+    con = sqlite3.connect(db)
+    kinds = sorted(k for (k,) in con.execute("SELECT kind FROM proposals"))
+    assert kinds.count("cut") == 1 and kinds.count("clip") == 1 and kinds.count("chapter") == 2
+    cut_tr = con.execute("SELECT transcript, reason FROM proposals WHERE kind='cut'").fetchone()
+    assert cut_tr == ("again", "said it twice")
+    verdicts = dict(con.execute("SELECT item, verdict FROM decisions"))
+    assert verdicts == {"cut:0": "bring_back", "clip:hook": "drop"}
+    joined = con.execute(
+        "SELECT p.kind FROM decisions d JOIN proposals p ON p.id = d.proposal_id WHERE d.item='cut:0'"
+    ).fetchone()
+    assert joined == ("cut",)
+    assert con.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone() == ("1",)
+    # Nothing changed: nothing is sent again. A re-sync with --full upserts, never duplicates.
+    assert taste.sync(w)["queued"] == 0
+    n = con.execute("SELECT COUNT(*) FROM proposals").fetchone()[0]
+    taste.sync(w, full=True)
+    assert con.execute("SELECT COUNT(*) FROM proposals").fetchone()[0] == n
+    # Done with a reply: an outcome. Taken back: gone.
+    owner_requests.mark_done(w, [r["id"]], "Restored the cut")
+    taste.sync(w)
+    assert con.execute("SELECT result FROM outcomes").fetchone() == ('{"reply": "Restored the cut"}',)
+    owner_requests.remove(w, [r["id"]])
+    taste.sync(w)
+    assert con.execute("SELECT COUNT(*) FROM decisions WHERE source='comment'").fetchone() == (0,)
+    assert con.execute("SELECT COUNT(*) FROM outcomes").fetchone() == (0,)
+    for p in (taste.home(), taste.home() / "queue.jsonl", taste.home() / "state"):
+        assert stat.S_IMODE(os.stat(p).st_mode) in (0o700, 0o600)
+    assert "--remote" in calls.read_text() and "studio-taste-test" in calls.read_text()
+
+
+def test_offline_writes_wait_in_the_queue(tmp_path, fake_db, monkeypatch):
+    db, _ = fake_db
+    w = _taste_work(tmp_path)
+    monkeypatch.setenv("FAKE_OFFLINE", "1")
+    r = taste.sync(w)
+    assert r["sent"] == 0 and r["error"].startswith("wrangler exited 1") and taste.pending() == r["queued"]
+    monkeypatch.delenv("FAKE_OFFLINE")
+    assert taste.flush() == {"sent": r["queued"], "error": None} and taste.pending() == 0
+    assert sqlite3.connect(db).execute("SELECT COUNT(*) FROM proposals").fetchone()[0] > 0
+
+
+def test_private_terms_never_reach_the_dataset(tmp_path, fake_db, monkeypatch):
+    db, _ = fake_db
+    w = _taste_work(tmp_path)
+    terms = tmp_path / "terms.txt"
+    terms.write_text("zebracorn\n")
+    monkeypatch.setenv("STUDIO_PRIVATE_TERMS", str(terms))
+    flag = {"id": "f1", "kind": "private term", "label": "private term 1", "masked": "ze•••• (9 chars)",
+            "severity": "review", "t0": 1, "t1": 2, "box": [0, 0, 10, 10], "frame": "1.jpg", "samples": 1}  # fmt: skip
+    write_json(w / "privacy" / "flags.json", {"version": 1, "screen_size": [1280, 720], "flags": [flag]})
+    taste.sync(w)
+    dump = "\n".join(str(r) for r in sqlite3.connect(db).execute("SELECT * FROM proposals"))
+    assert "private list" in dump and "zebracorn" not in dump
+
+
+def test_export_is_one_query_to_chat_jsonl(tmp_path, fake_db):
+    w = _taste_work(tmp_path)
+    owner_requests.add(w, {"text": "Shorter please", "item": "clip:hook", "video_t": 5})
+    decisions.save(w, {"clips": {"hook": "keep"}})
+    taste.sync(w)
+    out, n = taste.export(tmp_path / "out.jsonl")
+    lines = [json.loads(x) for x in out.read_text().splitlines()]
+    assert n == len(lines) == 2
+    for rec in lines:
+        assert [m["role"] for m in rec["messages"]] == ["system", "user", "assistant"]
+    text = json.dumps(lines)
+    assert "Shorter please" in text and "Verdict: keep" in text and "look" in text  # the transcript window
+    assert stat.S_IMODE(os.stat(out).st_mode) == 0o600
+
+
+def test_without_taste_db_nothing_is_kept(tmp_path, monkeypatch):
+    monkeypatch.setenv("STUDIO_CONFIG", str(tmp_path / "none.toml"))
+    w = _taste_work(tmp_path)
+    assert taste.sync(w)["queued"] == 0
+    with pytest.raises(SystemExit, match="taste_db"):
+        cli.main(["taste", "sync", str(w.path)])
+
+
+@pytest.mark.parametrize("text", ['taste_db = "Bad Name"', "taste_db = 3", 'taste_wrangler = ""'])
+def test_taste_settings_are_checked(tmp_path, monkeypatch, text):
+    from studio import config
+
+    cfg = tmp_path / "cfg.toml"
+    cfg.write_text(text + "\n")
+    monkeypatch.setenv("STUDIO_CONFIG", str(cfg))
+    with pytest.raises(SystemExit, match="taste_"):
+        config.user_settings()
