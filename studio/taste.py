@@ -751,7 +751,7 @@ def query(sql: str) -> list[dict]:
                          f"{config.user_config_file()}")  # fmt: skip
     try:
         r = subprocess.run(
-            [bin_, "d1", "execute", name, "--remote", "--json", "--command", sql],
+            [bin_, "d1", "execute", name, "--remote", "--json", "--yes", "--command", sql],
             cwd=str(home()),
             capture_output=True,
             text=True,

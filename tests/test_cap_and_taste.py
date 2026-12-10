@@ -458,3 +458,11 @@ def test_a_half_written_or_odd_meta_file_is_never_shared(tmp_path):
         assert cap.share_link(d) is None
     (d / "recording-meta.json").write_text('{"sharing": {"link": "https://cap.so/s/abcdef123\\n"}}')
     assert cap.share_link(d) == "https://cap.so/s/abcdef123"
+
+
+def test_vtt_times_without_hours_or_with_short_fractions():
+    vtt = "WEBVTT\n\n01:02.5 --> 01:04.25\nshort form\n\n00:00:01.000 --> 00:00:02,000\nlong form\n"
+    assert cap.parse_vtt(vtt) == [
+        {"t0": 62.5, "t1": 64.25, "text": "short form"},
+        {"t0": 1.0, "t1": 2.0, "text": "long form"},
+    ]

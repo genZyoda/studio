@@ -19,7 +19,8 @@ from .render import _settings as render_settings
 
 def chapters(w: Work, tl: dict) -> list[tuple[float, str]]:
     out = []
-    # Cap's own chapters are the first draft when the plan has none.
+    # Cap's own chapters are the first draft when the plan says nothing about chapters; a plan's
+    # explicit empty list means "no chapters" (YouTube needs three or more), so it stays empty.
     planned = w.plan.get("chapters")
     for c in planned if planned is not None else cap.chapters(w):
         if "program_time" in c:

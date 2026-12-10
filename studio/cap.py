@@ -190,7 +190,13 @@ def parse_share(html: str) -> dict:
     return out
 
 
-_CUE = re.compile(r"(\d+):(\d\d):(\d\d)[.,](\d{3})\s*-->\s*(\d+):(\d\d):(\d\d)[.,](\d{3})")
+_TIME = r"(?:(\d+):)?(\d\d):(\d\d)(?:[.,](\d{1,3}))?"
+_CUE = re.compile(rf"{_TIME}\s*-->\s*{_TIME}")
+
+
+def _seconds(h: str | None, m: str, s: str, frac: str | None) -> float:
+    """A WebVTT time: hours optional, any fraction of 1-3 digits (".5" is half a second)."""
+    return int(h or 0) * 3600 + int(m) * 60 + int(s) + (int(frac) / 10 ** len(frac) if frac else 0.0)
 
 
 def parse_vtt(text: str) -> list[dict]:
@@ -199,12 +205,8 @@ def parse_vtt(text: str) -> list[dict]:
     for line in text.splitlines():
         m = _CUE.search(line)
         if m:
-            g = [int(x) for x in m.groups()]
-            cur = {
-                "t0": g[0] * 3600 + g[1] * 60 + g[2] + g[3] / 1000,
-                "t1": g[4] * 3600 + g[5] * 60 + g[6] + g[7] / 1000,
-                "text": "",
-            }
+            g = m.groups()
+            cur = {"t0": _seconds(*g[:4]), "t1": _seconds(*g[4:]), "text": ""}
             cues.append(cur)
         elif cur is not None and line.strip():
             cur["text"] = (cur["text"] + " " + line.strip()).strip()
