@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import shutil
 import sys
 from dataclasses import dataclass
@@ -113,6 +114,8 @@ class UserSettings:
     review_port: int | None = None  # the review page's fixed port (None: any free port)
     review_on_comment: tuple[str, ...] | None = None  # a command run when new comments are saved
     review_idle_hours: float | None = None  # hours a review server waits with no page open (0: forever)
+    taste_db: str | None = None  # the D1 database (its name) that keeps the owner's taste dataset
+    taste_wrangler: str | None = None  # the wrangler binary, when it isn't on PATH
 
 
 def user_settings() -> UserSettings:
@@ -157,7 +160,15 @@ def user_settings() -> UserSettings:
         not isinstance(idle, (int, float)) or isinstance(idle, bool) or not 0 <= idle <= 24 * 365
     ):
         raise SystemExit(f"{path}: review_idle_hours must be a number of hours (0 keeps it running)")
+    tdb = doc.get("taste_db")
+    if tdb is not None and not (isinstance(tdb, str) and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", tdb)):
+        raise SystemExit(f"{path}: taste_db must be a D1 database name (lowercase letters, digits, dashes)")
+    twr = doc.get("taste_wrangler")
+    if twr is not None and not (isinstance(twr, str) and twr.strip()):
+        raise SystemExit(f"{path}: taste_wrangler must be the path to wrangler")
     return UserSettings(
+        taste_db=tdb,
+        taste_wrangler=twr,
         review_idle_hours=float(idle) if idle is not None else None,
         default_presenter=presenter,
         default_mascot=mascot,

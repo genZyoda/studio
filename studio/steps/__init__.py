@@ -57,6 +57,7 @@ def _load() -> None:
     _LOADED = True
     from . import (  # noqa: F401  (importing registers the steps)
         audio,
+        cap_step,
         captions,
         clips,
         kit,
@@ -75,6 +76,7 @@ def _load() -> None:
 ORDER = [
     "prep-audio",
     "transcribe",
+    "cap",
     "silence",
     "timeline",
     "audio",
