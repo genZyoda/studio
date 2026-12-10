@@ -39,7 +39,7 @@ from typing import Any
 from .workdir import Work, file_fingerprint, read_json, write_json
 
 KEEP_DEFAULT = 5
-VIDEO_ID = re.compile(r"main|clip-[a-z0-9][a-z0-9-]{0,80}")
+VIDEO_ID = re.compile(r"main|clip-[a-z0-9][a-z0-9-]{0,300}")  # clip names: steps.clips.c_name
 # Steps that build each kind of video (the live view says which video a running step is making).
 MAIN_STEPS = ("timeline", "audio", "captions", "privacy-report", "mascot", "render")
 CLIP_STEPS = ("clips",)
@@ -205,7 +205,7 @@ def snapshot(w: Work, step: str, posters: bool = True, reason: str | None = None
     if make.get("status") != "running" or reason:
         make = {}  # a version made outside a make (studio step, or adopted) isn't that make's
     added = []
-    with _lock:
+    with _lock, _file_lock(w):  # one writer at a time, across processes (a make and a review server)
         doc = load(w)
         for vid, files, link in targets:
             files = [f for f in files if f.exists()]
@@ -250,6 +250,16 @@ def snapshot(w: Work, step: str, posters: bool = True, reason: str | None = None
     for a in added:
         event(w, "version", video=a["video"], v=a["v"])
     return added
+
+
+@contextmanager
+def _file_lock(w: Work) -> Iterator[None]:
+    from .platforms import locked
+
+    p = hdir(w) / ".lock"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with open(p, "a+b") as fh, locked(fh):
+        yield
 
 
 _adopting: set[str] = set()
@@ -420,17 +430,16 @@ def recording(w: Work, order: list[str], reason: str | None) -> Iterator[Make]:
 
 
 def _alive(pid: object) -> bool:
-    if not isinstance(pid, int) or pid <= 0:
+    """The make's process is still running: alive, and a studio process (after a crash or a
+    restart its pid may belong to something else by now)."""
+    from .platforms import command_line, pid_alive
+
+    if not (isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 and pid_alive(pid)):
         return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
+    if pid == os.getpid():
         return True
-    except OSError:
-        return False
-    return True
+    cmd = command_line(pid)
+    return not cmd or "studio" in cmd  # unreadable: trust the pid
 
 
 def live_state(w: Work) -> dict:

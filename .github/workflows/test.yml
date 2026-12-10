@@ -12,6 +12,8 @@ jobs:
   test:
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
+    env:
+      PYTHONUTF8: "1"  # what `studio` itself switches on for Windows (studio/cli.py _utf8_mode)
     timeout-minutes: 30
     strategy:
       fail-fast: false

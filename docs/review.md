@@ -247,4 +247,8 @@ replaces a video that's playing. **All projects, live** opens `/projects`: every
 the studio folder, the ones being made first, each with its videos, and a button that opens that
 project's own review page (starting its server in the background if it isn't running). Both
 need the page's token like everything else; `/projects` only reads files under the studio folder,
-and only poster frames recorded in a project's `history/versions.json`.
+and only poster frames recorded in a project's `history/versions.json`. The listing carries no
+other project's link or token: another project's page (with its own token) is handed out only when
+you press its button, which starts that project's server if needed. A project made before history
+existed shows its versions once its own review server has run: it records what it holds then as
+each video's v1.

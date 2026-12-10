@@ -202,8 +202,11 @@ def detached() -> dict:
 def background() -> dict:
     """Popen keyword arguments for a server or hook that outlives the command that started it."""
     if is_windows():
+        # A hidden console rather than none (DETACHED_PROCESS): with no console, every program the
+        # server runs (ffmpeg, an auto-make) would open a window of its own, and CTRL_BREAK_EVENT
+        # couldn't reach them.
         flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200) | getattr(
-            subprocess, "DETACHED_PROCESS", 0x8
+            subprocess, "CREATE_NO_WINDOW", 0x08000000
         )
         return {"creationflags": flags}
     return {"start_new_session": True}
