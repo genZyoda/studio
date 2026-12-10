@@ -81,12 +81,15 @@ def _dispatch(w: Work) -> list[str]:
     log = w / "review" / "hook.log"
     try:
         _log(w, f"running the comment command for {len(ids)} comment(s): {' '.join(ids)}")
-        fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-        with os.fdopen(fd, "ab") as fh:
+        try:
+            fh = os.fdopen(os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "ab")
+        except OSError:
+            fh = None  # no log: the command still runs, its output goes nowhere
+        with fh or open(os.devnull, "ab") as out:
             proc = subprocess.Popen(
                 list(cmd),
                 stdin=subprocess.DEVNULL,
-                stdout=fh,
+                stdout=out,
                 stderr=subprocess.STDOUT,
                 cwd=str(w.path),
                 env=env,

@@ -561,7 +561,7 @@ function card(it){
   bd.append(acts);
   if(it.check&&['listen','check'].includes(it.kind)&&!ro){const ta=h('textarea',{placeholder:'Optional note on what should change',rows:1,'aria-label':'Note'});ta.value=(dec.notes||{})[it.check.id]||'';
     ta.onchange=()=>decide(d=>{d.notes=d.notes||{};if(ta.value.trim())d.notes[it.check.id]=ta.value.trim().slice(0,1000);else delete d.notes[it.check.id]});bd.append(ta)}
-  bd.append(tellBox({item:it.id,label:kname+': '+label.slice(0,200),t:w.prog!=null?w.prog:null}));
+  bd.append(tellBox({item:it.id,label:kname+': '+(it.group?gtell(it.group):label).slice(0,200),t:w.prog!=null?w.prog:null}));
   return el}
 function renderQueue(){const q=$('queue');const keepScroll=q.querySelector('.cards')?q.querySelector('.cards').scrollTop:0;q.textContent='';
   const all=items(),open=all.filter(i=>!i.done),done=all.filter(i=>i.done);
@@ -706,7 +706,7 @@ function gcard(g){const d=gdec(g);const el=h('div',{class:'gcard'+(d?' decided':
   else if(g.src!=null&&D.privacy&&D.privacy.screen_exists){const x=(g.sightings||[])[0];bd.append(h('div',{class:'times'},h('button',{class:'small',type:'button',onclick:()=>seekScreen(g.src+0.4,x?x.box:null)},'In the recording at '+fmt(g.src))))}
   bd.append(h('div',{class:'row'},h('button',{class:'blurb'+(d==='blur'?' on':''),type:'button',disabled:ro,onclick:()=>setGroup(g,d==='blur'?null:'blur')},d==='blur'?'✓ Blur it':'Blur it'),
     h('button',{class:'keepb'+(d==='keep'?' on':''),type:'button',disabled:ro,onclick:()=>setGroup(g,d==='keep'?null:'keep')},d==='keep'?'✓ Keep it visible':'Keep it visible'),d==='mixed'?h('span',{class:'muted',style:'font-size:12px'},'decided one by one'):''));
-  bd.append(tellBox({item:'flag:'+g.id,label:'Privacy: '+(g.kind==='private term'?'a term from your private list':g.title),t:g.prog,light:true}));el.append(bd);return el}
+  bd.append(tellBox({item:'flag:'+g.id,label:'Privacy: '+gtell(g),t:g.prog,light:true}));el.append(bd);return el}
 /* ------------------------------------------------------------------ editorial cuts */
 function renderCuts(){const s=$('cuts');s.textContent='';const cs=D.cuts||[];
   s.append(h('div',{class:'bh'},h('h2',{},'Cut from the video'),h('p',{},cs.length?cs.length+' parts of the recording left out on purpose, each with why. Bring any back and Claude puts it in the next render.':'')));
@@ -722,9 +722,10 @@ function renderCuts(){const s=$('cuts');s.textContent='';const cs=D.cuts||[];
       tellBox({item,label:'Cut '+(c.n+1),t:c.prog,light:true})))}
   s.append(g)}
 /* ------------------------------------------------------------------ privacy */
+function gtell(g){return g.kind==='private term'?'a term from your private list':g.title}
 function fgroup(f){const g=(D.flag_group||{})[f.id];return g?(dec.flags||{})[g]:null}
-function pstate(f){const d=pchosen()[f.id]||fgroup(f);if(d)return d;return flagMode()?'keep':f.severity==='auto'?'blur':D.privacy.pending}
-function plabel(f){const d=pchosen()[f.id],gd=fgroup(f);if(d)return d==='keep'?'Left as is':'Blurred';if(gd)return gd==='keep'?'Kept with its group':'Blurred with its group';
+function pstate(f){const a=pchosen()[f.id],b=fgroup(f);if(a==='blur'||b==='blur')return'blur';const d=a||b;if(d)return d;return flagMode()?'keep':f.severity==='auto'?'blur':D.privacy.pending}
+function plabel(f){const d=pchosen()[f.id],gd=fgroup(f);if(gd==='blur'&&d!=='blur')return'Blurred with its group';if(d)return d==='keep'?'Left as is':'Blurred';if(gd)return gd==='keep'?'Kept with its group':'Blurred with its group';
   if(flagMode())return'Not decided: visible';if(f.severity==='auto')return'Blurred';return D.privacy.pending==='keep'?'Not reviewed: visible':'Not reviewed: blurred'}
 function setFlag(id,v){decide(d=>{d.privacy=d.privacy||{};d.privacy[id]=v})}
 function blurPending(){decide(d=>{d.privacy=d.privacy||{};for(const f of pendingFlags())d.privacy[f.id]='blur'})}

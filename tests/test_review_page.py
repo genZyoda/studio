@@ -256,6 +256,12 @@ def server(tmp_path):
     started["srv"].shutdown()
 
 
+def _cookie_name(token):
+    import hashlib
+
+    return "studio_review_" + hashlib.sha256(token.encode()).hexdigest()[:12]
+
+
 def _req(port, method, path, host=None, headers=None, body=None):
     c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
     h = {"Host": host or f"127.0.0.1:{port}", **(headers or {})}
@@ -270,7 +276,7 @@ def test_server_refuses_a_bad_token_or_host_everywhere(server):
         assert _req(port, "GET", path)[0] == 403, path
         assert _req(port, "GET", f"{path}?token=wrong")[0] == 403, path
         assert _req(port, "GET", f"{path}?token={token}", host=f"evil.example:{port}")[0] == 403, path
-        assert _req(port, "GET", path, headers={"Cookie": f"studio_review_{port}=wrong"})[0] == 403, path
+        assert _req(port, "GET", path, headers={"Cookie": f"{_cookie_name(token)}=wrong"})[0] == 403, path
     assert _req(port, "POST", "/api/state", body=b"{}", headers={"content-length": "2"})[0] == 403
     assert not decisions.path(w).exists()
 

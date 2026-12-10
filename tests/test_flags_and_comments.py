@@ -372,4 +372,8 @@ def test_a_private_term_never_goes_into_a_comment_label():
     from pathlib import Path
 
     page = (Path(review.__file__).parent / "review_page.html").read_text()
-    assert "'Privacy: '+g.title" not in page and "a term from your private list" in page
+    assert "a term from your private list" in page
+    # Every comment box on a privacy group goes through gtell(), never the group's raw title.
+    assert "'Privacy: '+g.title" not in page and "label.slice(0,200)" not in page.replace(
+        "(it.group?gtell(it.group):label).slice(0,200)", ""
+    )
