@@ -160,6 +160,13 @@ def run_step(work: Work, name: str, force: bool = False, wait: bool = True) -> d
     # decision, a plan change) must leave the step stale, not look already applied.
     work.mark_done(name, fp, outputs, metrics)
     write_json(work / "metrics" / f"{name}.json", metrics)
+    from .. import history
+
+    try:  # every new version of a video goes into history/ (best effort: never fails the step)
+        for v in history.snapshot(work, name):
+            print(f"[studio] {name}: {v['video']} is now v{v['v']} (history/{v['video']}/)", file=sys.stderr)
+    except Exception as e:
+        print(f"[studio] {name}: couldn't record the version in history/ ({e})", file=sys.stderr)
     print(f"[studio] {name}: done in {wall:.0f} s", file=sys.stderr, flush=True)
     return metrics
 

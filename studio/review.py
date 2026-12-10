@@ -29,7 +29,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import auto_make, autoreview, comment_hook, config, decisions, owner_requests, taste
+from . import auto_make, autoreview, comment_hook, config, decisions, history, owner_requests, projects, taste
 from .workdir import Work
 
 # Files the page may load, by folder in the work folder (names only: no "/" or leading dot).
@@ -208,6 +208,29 @@ def serve(
                         "rendering": renders.pending(),
                     }
                 )
+            if path == "/api/project":  # every video in this project, its versions, what's being made
+                return self._json(history.project(w))
+            if path == "/media/history":  # an earlier version of one of this project's videos
+                q = parse_qs(urlparse(self.path).query)
+                vid, n = q.get("video", [""])[0], q.get("v", [""])[0]
+                f = (
+                    history.version_file(w, vid, int(n), vertical=q.get("shape", [""])[0] == "9x16")
+                    if n.isdigit()
+                    else None
+                )
+                if not f:
+                    return self.send_error(HTTPStatus.NOT_FOUND)
+                return self._file(f, "video/mp4", ranged=True)
+            if path == "/history-poster":  # a version's poster frame, here or in another project
+                q = parse_qs(urlparse(self.path).query)
+                f = projects.poster(w, q.get("p", [w.name])[0], q.get("video", [""])[0], q.get("v", [""])[0])
+                if not f:
+                    return self.send_error(HTTPStatus.NOT_FOUND)
+                return self._file(f, "image/jpeg")
+            if path == "/projects":  # every project in the studio folder, live
+                return self._projects_page()
+            if path == "/api/projects":
+                return self._json({"projects": projects.listing(w)})
             if path == "/api/requests":  # comments and their status (the page polls it)
                 return self._json({"requests": owner_requests.load(w)})
             if path == "/api/decisions":  # the privacy report's own API
@@ -246,6 +269,7 @@ def serve(
                 "/api/request",
                 "/api/request/remove",
                 "/api/shutdown",
+                "/api/projects/open",
             ):
                 return self.send_error(HTTPStatus.NOT_FOUND)
             try:
@@ -266,6 +290,11 @@ def serve(
                 self._json({"ok": True})
                 threading.Thread(target=httpd.shutdown, daemon=True).start()
                 return None
+            if path == "/api/projects/open":  # open another project's review page (its own server)
+                link = projects.open_link(w, body.get("name"))
+                if not link:
+                    return self.send_error(HTTPStatus.NOT_FOUND)
+                return self._json({"ok": True, "url": link})
             if path == "/api/request":  # "Tell Claude what to change"
                 saved = owner_requests.add(w, body)
                 if not saved:
@@ -319,6 +348,16 @@ def serve(
             m["auto_render"] = auto_make.enabled()
             stills.attach(w, m, make=True)
             data = page_html(m, nonce=nonce).encode()
+            self.send_response(HTTPStatus.OK)
+            self.send_header("set-cookie", f"{cookie_name}={token}; Path=/; HttpOnly; SameSite=Strict")
+            self.send_header("content-security-policy", csp(nonce))
+            self._common("text/html; charset=utf-8", len(data))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _projects_page(self):
+            nonce = secrets.token_urlsafe(16)
+            data = projects.page_html(projects.listing(w), nonce=nonce, here=w.name).encode()
             self.send_response(HTTPStatus.OK)
             self.send_header("set-cookie", f"{cookie_name}={token}; Path=/; HttpOnly; SameSite=Strict")
             self.send_header("content-security-policy", csp(nonce))

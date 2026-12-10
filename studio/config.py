@@ -117,6 +117,7 @@ class UserSettings:
     taste_db: str | None = None  # the D1 database (its name) that keeps the owner's taste dataset
     taste_wrangler: str | None = None  # the wrangler binary, when it isn't on PATH
     taste_account: str | None = None  # the Cloudflare account id, when the sign-in has more than one
+    history_keep: int | None = None  # versions of each video kept in history/ (None: 5)
 
 
 def user_settings() -> UserSettings:
@@ -170,7 +171,11 @@ def user_settings() -> UserSettings:
     tac = doc.get("taste_account")
     if tac is not None and not (isinstance(tac, str) and re.fullmatch(r"[0-9a-f]{32}", tac)):
         raise SystemExit(f"{path}: taste_account must be a Cloudflare account id (32 hex characters)")
+    keep = doc.get("history_keep")
+    if keep is not None and (not isinstance(keep, int) or isinstance(keep, bool) or not 1 <= keep <= 1000):
+        raise SystemExit(f"{path}: history_keep must be a number of versions from 1 to 1000")
     return UserSettings(
+        history_keep=keep,
         taste_db=tdb,
         taste_wrangler=twr,
         taste_account=tac,
