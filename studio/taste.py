@@ -203,9 +203,28 @@ def scrubber():
 
     def scrub(v):
         if isinstance(v, str):
-            for rx, label in pats:
-                v = rx.sub(label, v)
-            return v
+            # Every match is found in the original text, and overlapping ones are joined into one
+            # span (labelled by the longest), so a shorter term can't break a longer one apart.
+            spans = sorted(
+                (m.start(), m.end(), label)
+                for rx, label in pats
+                for m in rx.finditer(v)
+                if m.end() > m.start()
+            )
+            joined: list[list] = []
+            for a, b, label in spans:
+                if joined and a < joined[-1][1]:
+                    last = joined[-1]
+                    if b - a > last[3]:
+                        last[2], last[3] = label, b - a
+                    last[1] = max(last[1], b)
+                else:
+                    joined.append([a, b, label, b - a])
+            out, pos = [], 0
+            for a, b, label, _n in joined:
+                out += [v[pos:a], label]
+                pos = b
+            return "".join(out) + v[pos:]
         if isinstance(v, list):
             return [scrub(x) for x in v]
         if isinstance(v, dict):
@@ -233,9 +252,10 @@ def _scrubbed(tables: dict[str, list[dict]]) -> dict[str, list[dict]]:
 
 
 def video_id(w: Work) -> str:
-    """The video's id in the dataset: its folder's name, private spans masked (a folder is named
-    after the recording, which can hold a private term)."""
-    return scrubber()(w.path.name)
+    """The video's id in the dataset: a hash of its folder's name. Never the name itself (a folder
+    is named after the recording, which can hold a private term), and never the masked name either,
+    which would change whenever the private list does. The masked name is in `videos.name`."""
+    return "v" + _id(w.path.name)
 
 
 def _num(x: object) -> float | None:
@@ -423,7 +443,7 @@ def rows(w: Work) -> dict[str, list[dict]]:
     tl = read_json(w / "cut" / "timeline.json") if (w / "cut" / "timeline.json").exists() else {}
     video = {
         "id": vid,
-        "name": m.get("title") or vid,
+        "name": m.get("title") or w.path.name,  # masked with the rest below
         "duration": _num(m.get("duration")),
         "cut_seconds": _num(tl.get("duration")),
         "updated_at": now,
@@ -497,17 +517,13 @@ def sync(w: Work, full: bool = False, flush_now: bool = True, patient: bool = Fa
         old = read_json(state_file, {}) if state_file.exists() else {}
         q = home() / "queue.jsonl"
         current = rows(w)
-        if full:
-            # This video again from scratch: its queued upserts are replaced (so one the database
-            # refused, a new or restored database missing rows, can't keep blocking the queue).
-            # Other videos' rows and every queued delete stay.
-            lines = q.read_text().splitlines() if q.exists() else []
-            _write_private(q, "".join(ln + "\n" for ln in lines if not _upsert_of(ln, vid)))
         outcome_of = {
             **(old.get("_outcome_of") or {}),
             **{o["id"]: o["decision_id"] for o in current["outcomes"]},
         }
-        kept_done = set(old.get("_done") or [])
+        # Older versions used the folder's name as the video's id: everything under it moves.
+        moved = bool(old) and old.get("_video_id", w.path.name) != vid
+        kept_done = set() if moved else set(old.get("_done") or [])
         new: dict = {}
         ops: list[dict] = []
         for table, rs in sorted(current.items(), key=lambda kv: ORDER[kv[0]]):
@@ -530,9 +546,28 @@ def sync(w: Work, full: bool = False, flush_now: bool = True, patient: bool = Fa
                     new[table][rid] = old[table][rid]
                     continue
                 ops.append({"op": "delete", "table": table, "id": rid, "video": vid})
+        if moved:
+            # Its rows under the old ids leave the database, children first; they're all being
+            # sent under the new ones.
+            for table in ("outcomes", "decisions", "proposals", "videos"):
+                for rid in sorted(set(old.get(table) or {}) - set(new[table])):
+                    if not any(o.get("op") == "delete" and o.get("id") == rid for o in ops):
+                        ops.append({"op": "delete", "table": table, "id": rid, "video": vid})
+        new["_video_id"] = vid
         new["_done"] = sorted(kept_done & set(new["decisions"]))
         new["_outcome_of"] = {k: v for k, v in outcome_of.items() if k in new["outcomes"]}
-        if ops:
+        if full:
+            # This video again from scratch: its queued upserts are replaced (so one the database
+            # refused, a new or restored database missing rows, can't keep blocking the queue).
+            # Other videos' rows and every queued delete stay. One write, after everything above.
+            lines = q.read_text().splitlines() if q.exists() else []
+            kept = [ln for ln in lines if not _upsert_of(ln, vid)]
+            _write_private(
+                q,
+                "".join(ln + "\n" for ln in kept)
+                + "".join(json.dumps(op, ensure_ascii=False) + "\n" for op in ops),
+            )
+        elif ops:
             fd = os.open(q, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
             with os.fdopen(fd, "a+") as fh:
                 end = fh.seek(0, os.SEEK_END)

@@ -407,7 +407,7 @@ def test_private_spans_are_masked_in_every_text_field(tmp_path, fake_db, monkeyp
     taste.sync(named)
     ids = [i for t in ("videos", "proposals", "decisions") for (i, v) in con.execute(
         f"SELECT id, {'id' if t == 'videos' else 'video_id'} FROM {t}") for i in (i, v)]  # fmt: skip
-    assert "[private term 1]-demo" in ids and not any("zebracorn" in str(i).lower() for i in ids)
+    assert not any("zebracorn" in str(i).lower() for i in ids) and taste.video_id(named) in ids
     assert not list((taste.home() / "state").glob("*zebracorn*"))
 
 
@@ -473,3 +473,42 @@ def test_vtt_times_without_hours_or_with_short_fractions():
         {"t0": 62.5, "t1": 64.25, "text": "short form"},
         {"t0": 1.0, "t1": 2.0, "text": "long form"},
     ]
+
+
+def test_overlapping_terms_are_masked_whole():
+    import re as re_
+
+    from studio import privacy_rules
+
+    rules = privacy_rules.Rules(
+        [(re_.compile("zebra", re_.I), "review", 1), (re_.compile("zebracorn", re_.I), "review", 2)]
+    )
+    old = privacy_rules.Rules.load
+    privacy_rules.Rules.load = classmethod(lambda cls, path: rules)
+    try:
+        scrub = taste.scrubber()
+    finally:
+        privacy_rules.Rules.load = old
+    assert scrub("a zebracorn call") == "a [private term 2] call"
+    assert scrub("zebra and zebracorn") == "[private term 1] and [private term 2]"
+
+
+def test_rows_under_an_older_video_id_move_to_the_new_one(tmp_path, fake_db, monkeypatch):
+    db, _ = fake_db
+    w = _taste_work(tmp_path)
+    owner_requests.add(w, {"text": "tighter", "item": "clip:hook"})
+    decisions.save(w, {"clips": {"hook": "keep"}})
+    real = taste.video_id
+    monkeypatch.setattr(taste, "video_id", lambda w: w.path.name)  # how older versions named it
+    taste.sync(w)
+    state = next((taste.home() / "state").glob("*.json"))
+    doc = json.loads(state.read_text())
+    doc.pop("_video_id")
+    state.write_text(json.dumps(doc))
+    monkeypatch.setattr(taste, "video_id", real)
+    r = taste.sync(w)
+    assert r["error"] is None
+    con = sqlite3.connect(db)
+    assert [v for (v,) in con.execute("SELECT id FROM videos")] == [taste.video_id(w)]
+    for t in ("proposals", "decisions"):
+        assert {v for (v,) in con.execute(f"SELECT DISTINCT video_id FROM {t}")} == {taste.video_id(w)}

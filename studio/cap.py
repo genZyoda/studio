@@ -33,7 +33,7 @@ ID = r"[A-Za-z0-9_-]{6,64}"
 MEDIA = re.compile(rf"v\.cap\.so/({ID})/({ID})/")
 UA = "Mozilla/5.0 (Macintosh) studio"
 TIMEOUT = 20
-VERSION = 1
+VERSION = 2  # 2: WebVTT times without hours or with short fractions
 
 
 def takes(w: Work) -> list[dict]:
