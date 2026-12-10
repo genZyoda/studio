@@ -358,7 +358,7 @@ const fmt=t=>{if(t==null||isNaN(t))return'';t=Math.max(0,Math.floor(t));const hh
 const span=(a,b)=>fmt(a)+(b!=null&&b-a>=1.5?'–'+fmt(b):'');
 const enc=p=>p.split('/').map(encodeURIComponent).join('/');
 const fileUrl=rel=>served?'/f/'+enc(rel):'../'+enc(rel);
-const videoUrl=()=>served?'/media/video':'../'+enc(D.video.file);
+const videoUrl=()=>served?'/media/video'+(D.video_pin?'?v='+encodeURIComponent(D.video_pin):''):'../'+enc(D.video.file);
 const screenUrl=()=>served?'/media/screen':(D.privacy?D.privacy.screen:'');
 const api=p=>p+(p.includes('?')?'&':'?')+'token='+encodeURIComponent(token);
 const still=k=>D.stills&&D.stills[k]?fileUrl(D.stills[k]):null;
@@ -372,7 +372,7 @@ async function push(){
   const sent=edits;
   try{const r=await fetch(api('/api/state'),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(dec)});
     if(!r.ok){status('Not saved ('+r.status+')',true);return}
-    const j=await r.json();D.stale=j.stale||[];D.active_plan=j.active_plan;D.rendered_plan=j.rendered_plan;mergeReq(j.requests);
+    const j=await r.json();D.stale=j.stale||[];if(j.rendering!==undefined)D.rendering=j.rendering;D.active_plan=j.active_plan;D.rendered_plan=j.rendered_plan;mergeReq(j.requests);
     if(sent===edits&&j.decisions){const same=(a,b)=>{a={...a};b={...b};delete a.updated_at;delete b.updated_at;return JSON.stringify(a)===JSON.stringify(b)};
       const changed=!same(j.decisions,dec);dec=j.decisions;if(changed)renderAll()}
     status('Saved '+new Date().toLocaleTimeString([], {hour:'numeric',minute:'2-digit'}));renderBanners();renderEdits();
@@ -384,6 +384,9 @@ const cmdBox=text=>h('span',{class:'cmd'},h('code',{text}),copyBtn(text));
 function toast(t){const e=$('toast');e.textContent=t;e.style.display='block';clearTimeout(toast.t);toast.t=setTimeout(()=>e.style.display='none',2200)}
 /* ------------------------------------------------------------------ players */
 const V=$('main'),S=$('screen');
+/* "Load the new version" reloads at the moment you were watching: pick it back up, paused */
+let resumeAt=null;try{const k='studio-resume:'+location.pathname;const v=sessionStorage.getItem(k);if(v!==null){sessionStorage.removeItem(k);resumeAt=parseFloat(v)}}catch(e){}
+if(D.video.exists&&resumeAt>0)V.addEventListener('loadedmetadata',()=>{V.currentTime=Math.min(resumeAt,V.duration||resumeAt)},{once:true});
 if(D.video.exists){V.src=videoUrl();if(still('ch0'))V.poster=still('ch0');
   if(D.video.captions_vtt)V.append(h('track',{kind:'captions',label:'Captions',srclang:'en',src:URL.createObjectURL(new Blob([D.video.captions_vtt],{type:'text/vtt'})),default:true}));
   if(D.video.chapters_vtt)V.append(h('track',{kind:'chapters',label:'Chapters',srclang:'en',src:URL.createObjectURL(new Blob([D.video.chapters_vtt],{type:'text/vtt'}))}));
@@ -458,9 +461,12 @@ function renderTop(){const all=items(),open=all.filter(i=>!i.done);
 /* ------------------------------------------------------------------ banners */
 let newRender=false;
 function renderBanners(){const b=$('banners');b.textContent='';
-  if(newRender)b.append(h('div',{class:'banner new'},h('span',{},'A new render is ready.'),h('button',{class:'ink',type:'button',onclick:()=>location.reload()},'Reload to see it')));
+  if(newRender)b.append(h('div',{class:'banner new'},h('span',{},'A new version of the video is ready. What you’re watching stays as it is until you load it.'),h('button',{class:'ink',type:'button',onclick:loadNewVersion},D.video.exists&&V.currentTime>0?'Load it at '+fmt(V.currentTime):'Load it')));
   if(ro)b.append(h('div',{class:'banner info'},h('span',{},'Read-only: this page was opened as a file. To make decisions, run'),cmdBox(D.review_cmd)));
-  if(served&&D.stale&&D.stale.length)b.append(h('div',{class:'banner warn'},h('span',{},'The video doesn’t include your latest decisions yet. Tell Claude to render them, or run'),cmdBox(D.make_cmd)));}
+  if(served&&!newRender&&D.stale&&D.stale.length){
+    if(D.auto_render)b.append(h('div',{class:'banner info'},h('span',{},D.rendering?'Rendering your latest decisions in the background. Keep watching: nothing here changes until you choose to load the new version.':'Your latest decisions render by themselves once you stop deciding for a moment.')));
+    else b.append(h('div',{class:'banner warn'},h('span',{},'The video doesn’t include your latest decisions yet. Tell Claude to render them, or run'),cmdBox(D.make_cmd)));}}
+function loadNewVersion(){try{if(D.video.exists&&V.currentTime>0)sessionStorage.setItem('studio-resume:'+location.pathname,String(V.currentTime))}catch(e){}location.reload()}
 /* ------------------------------------------------------------------ Tell Claude */
 const drafts={};
 function sentFor(item){return REQ.filter(r=>r.item===item)}
@@ -795,6 +801,8 @@ if(served){
   const busy=()=>{const a=document.activeElement;return(a&&a.tagName==='TEXTAREA')||Object.values(drafts).some(d=>d.text&&d.text.replace(/^At [0-9:]+: $/,'').trim())||(V&&!V.paused)||(S&&!S.paused)||!!drawing||inflight>0};
   setInterval(()=>{fetch(api('/api/version')).then(r=>r.ok?r.json():null).then(j=>{if(!j)return;
     if(j.reqs!==undefined){if(reqsRev!==null&&j.reqs!==reqsRev)refreshReqs();reqsRev=j.reqs}
+    if(j.rendering!==undefined&&j.rendering!==D.rendering){D.rendering=j.rendering;renderBanners()}
     if(rev===null){rev=j.rev;return}
-    if(j.rev!==rev){if(busy()){if(!newRender){newRender=true;renderBanners()}}else location.reload()}}).catch(()=>{})},4000)}
+    /* never reload under the owner: a new render only offers itself, and loads when they press */
+    if(j.rev!==rev&&!newRender){newRender=true;renderBanners()}}).catch(()=>{})},4000)}
 </script></body></html>

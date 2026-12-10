@@ -104,12 +104,15 @@ def cmd_make(a) -> None:
     if a.until:
         order = order[: order.index(a.until) + 1]
     force = set((a.force or "").split(",")) - {""}
-    decisions.sync_privacy(w)  # the render reads privacy/decisions.json
-    results = []
-    for name in order:
-        m = steps.run_isolated(w, name, force=name in force or "all" in force)
-        if m:
-            results.append(m)
+    from . import auto_make
+
+    with auto_make.make_lock(w, say=lambda s: print(s, flush=True)):  # one make per folder at a time
+        decisions.sync_privacy(w)  # the render reads privacy/decisions.json
+        results = []
+        for name in order:
+            m = steps.run_isolated(w, name, force=name in force or "all" in force)
+            if m:
+                results.append(m)
     _print_metrics(w, order)
     from .review_page import summary, try_write_static
 
@@ -120,7 +123,9 @@ def cmd_make(a) -> None:
     print("\n" + (summary(w, model) if model else f"Review: studio review {w.path}"))
     from . import autoreview
 
-    if autoreview.enabled():  # review mode opens by itself (auto_review in the owner's config)
+    if (
+        autoreview.enabled() and os.environ.get("STUDIO_FROM_REVIEW") != "1"
+    ):  # review mode opens by itself (auto_review in the owner's config); a render the review server started has its page open already
         try:
             autoreview.start(w)
         except (Exception, KeyboardInterrupt) as e:  # the make itself is done: never fail it here

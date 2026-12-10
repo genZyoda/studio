@@ -89,8 +89,10 @@ finished steps are skipped, and only what depends on a change runs again.
   `studio review <workdir> --summary` prints it any time. `review/index.html` is the same page as
   a plain file, read-only. See [docs/review.md](docs/review.md).
 - **Review mode, no commands**: with `auto_review = true` in `~/.config/studio/config.toml`, every
-  `studio make` opens the review page by itself, from a server running in the background. A page
-  already open reloads with the new render. `studio review --stop` stops it (it also stops after a
+  `studio make` opens the review page by itself, from a server running in the background.
+  Decisions made on the page render by themselves in the background (no `studio make` to run),
+  and a page already open never reloads under you: it keeps playing the version it loaded and
+  offers the new one, which loads at the moment you were watching. `studio review --stop` stops it (it also stops after a
   few hours with no page open).
 - **Run one step**: `studio step <name> <workdir>`. **See progress**: `studio status <workdir>`.
   **See time and memory per step**: `studio metrics <workdir>`.
