@@ -212,9 +212,20 @@ def background() -> dict:
     return {"start_new_session": True}
 
 
-def _group_alive(proc: subprocess.Popen) -> bool:
+def _descendants(proc: subprocess.Popen) -> list:
+    """Windows: the processes a process started (psutil), so they can be stopped after it exits."""
+    ps = _psutil()
+    if not ps:
+        return []
+    try:
+        return ps.Process(proc.pid).children(recursive=True)
+    except Exception:  # noqa: BLE001  (already gone)
+        return []
+
+
+def _group_alive(proc: subprocess.Popen, kids: list | None = None) -> bool:
     if is_windows():
-        return proc.poll() is None
+        return proc.poll() is None or any(_kid_running(k) for k in kids or [])
     try:
         os.killpg(proc.pid, 0)
     except (ProcessLookupError, PermissionError):
@@ -222,12 +233,26 @@ def _group_alive(proc: subprocess.Popen) -> bool:
     return True
 
 
-def _signal_group(proc: subprocess.Popen, hard: bool) -> bool:
+def _kid_running(k) -> bool:
+    try:
+        return k.is_running() and k.status() != "zombie"
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _signal_group(proc: subprocess.Popen, hard: bool, kids: list | None = None) -> bool:
     """Ask (or force) a process started with detached() to stop, with everything it started.
     Returns False when there is nothing left to signal."""
     if is_windows():
         if proc.poll() is not None:
-            return False
+            # The leader is gone; Windows doesn't stop its children with it, so stop those left.
+            left = [k for k in kids or [] if _kid_running(k)]
+            for k in left:
+                try:
+                    k.kill() if hard else k.terminate()
+                except Exception:  # noqa: BLE001
+                    pass
+            return bool(left)
         if hard:
             subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, check=False)
         else:
@@ -246,8 +271,11 @@ def _signal_group(proc: subprocess.Popen, hard: bool) -> bool:
 def kill_tree(proc: subprocess.Popen, grace: float = 10) -> None:
     """Stop a process started with detached() and everything it started: politely first, then by
     force whatever is left after `grace` seconds. Waits for the whole group, not just its leader."""
+    kids = _descendants(proc) if is_windows() else None
     for hard, wait_s in ((False, grace), (True, 5)):
-        if not _signal_group(proc, hard):
+        if is_windows():
+            kids = list({k.pid: k for k in (kids or []) + _descendants(proc)}.values())
+        if not _signal_group(proc, hard, kids):
             break
         deadline = time.monotonic() + wait_s
         while time.monotonic() < deadline:
@@ -255,7 +283,7 @@ def kill_tree(proc: subprocess.Popen, grace: float = 10) -> None:
                 proc.wait(timeout=0.2)
             except subprocess.TimeoutExpired:
                 pass
-            if not _group_alive(proc):
+            if not _group_alive(proc, kids):
                 return
             time.sleep(0.1)
     try:

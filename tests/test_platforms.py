@@ -307,3 +307,53 @@ def test_whisper_model_names_map_to_faster_whisper():
 def test_whisper_backend_can_be_forced(monkeypatch):
     monkeypatch.setenv("STUDIO_WHISPER_BACKEND", "faster")
     assert whisper_worker.backend() == "faster"
+
+
+def test_windows_python_workers_count_as_heavy():
+    from studio.heavy import _other_heavy_from_table, is_script_run
+
+    cmd = r"C:\Users\x\tools\video-venv\Scripts\python.exe C:\x\studio\whisper_worker.py in.wav"
+    assert is_script_run(cmd, "whisper_worker")
+    assert is_script_run(
+        r'"C:\Program Files\Python311\python.exe" C:\x\studio\lp_worker.py j.json', "lp_worker"
+    )
+    assert not is_script_run(r"C:\x\notepad.exe C:\x\studio\lp_worker.py", "lp_worker")
+    table = [
+        (999_001, 1, "ffmpeg.exe", r"C:\ffmpeg\bin\ffmpeg.exe -i a.mp4"),
+        (999_002, 1, "python.exe", cmd),
+    ]
+    found = _other_heavy_from_table(table)
+    assert any(f.startswith("999001 ") for f in found) and any(f.startswith("999002 ") for f in found)
+
+
+def test_windows_stop_reaches_children_after_the_leader_exits(monkeypatch):
+    class Kid:
+        def __init__(self):
+            self.pid, self.alive, self.how = 42, True, None
+
+        def is_running(self):
+            return self.alive
+
+        def status(self):
+            return "running"
+
+        def terminate(self):
+            self.how, self.alive = "terminate", False
+
+        def kill(self):
+            self.how, self.alive = "kill", False
+
+    class Gone:
+        pid = 7
+
+        def poll(self):
+            return 0
+
+        def wait(self, timeout=None):
+            return 0
+
+    kid = Kid()
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(platforms, "_descendants", lambda proc: [kid] if kid.alive else [])
+    platforms.kill_tree(Gone(), grace=0.5)
+    assert kid.how == "terminate" and not kid.alive

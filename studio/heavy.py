@@ -96,7 +96,7 @@ def other_heavy_processes() -> list[str]:
     Tools are matched by executable name, Python workers by script name in a python command,
     so a shell or editor whose arguments merely mention "ffmpeg" doesn't count.
     """
-    if not shutil.which("pgrep"):
+    if platforms.is_windows() or not shutil.which("pgrep"):  # Git for Windows ships a pgrep: not ours
         return _other_heavy_from_table(platforms.processes() or [])
     mine = _own_family()
     found = []
@@ -124,7 +124,8 @@ def _other_heavy_from_table(table: list[tuple[int, int, str, str]]) -> list[str]
         if pid in mine:
             continue
         for pat in HEAVY_PATTERNS:
-            if (pat in EXECUTABLES and name == pat) or (pat in SCRIPTS and is_script_run(cmd, pat)):
+            exe = (name or "").lower().removesuffix(".exe")
+            if (pat in EXECUTABLES and exe == pat) or (pat in SCRIPTS and is_script_run(cmd, pat)):
                 found.append(f"{pid} {(cmd or name)[:150]}")
                 break
     return found
@@ -133,8 +134,10 @@ def _other_heavy_from_table(table: list[tuple[int, int, str, str]]) -> list[str]
 def is_script_run(cmd: str, script: str) -> bool:
     """Is `cmd` a Python (any build, e.g. .../Python.app/.../Python) running `script`?"""
     name = re.escape(script.removesuffix(".py"))
-    runs = re.search(rf"(^|[\s/]){name}(\.py)?(\s|$)", cmd)
-    return bool(runs) and bool(re.search(r"python[0-9.]*(\s|$)", cmd[: runs.start() + 1], re.I))
+    runs = re.search(rf"(^|[\s/\\]){name}(\.py)?([\s\"']|$)", cmd)
+    return bool(runs) and bool(
+        re.search(r"python[0-9.]*w?(\.exe)?([\s\"']|$)", cmd[: runs.start() + 1], re.I)
+    )
 
 
 @contextlib.contextmanager
