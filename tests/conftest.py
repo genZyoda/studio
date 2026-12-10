@@ -133,6 +133,8 @@ def fake_words(path: Path) -> None:
 def no_owner_config(tmp_path, monkeypatch):
     """Tests never read the owner's own studio config: their defaults would change what tests see."""
     monkeypatch.setenv("STUDIO_CONFIG", str(tmp_path / "no-config.toml"))
+    # A review server in a test must never start a real background render.
+    monkeypatch.setenv("STUDIO_NO_AUTO_MAKE", "1")
 
 
 @pytest.fixture(autouse=True)

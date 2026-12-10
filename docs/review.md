@@ -33,8 +33,10 @@ Set `auto_review = true` in the owner's studio config (`~/.config/studio/config.
 starts `studio review` in the background, detached from the terminal, and opens the browser on the
 page. There is one review server per work folder, recorded in `review/server.json` (pid, port and
 token; owner-only permissions). Starting review mode again, or running `studio review` by hand,
-reuses it: an open page notices the new render within a few seconds and reloads (or, if you're
-typing or the video is playing, offers a Reload button), and the browser is opened again only if
+reuses it: an open page notices a new render within a few seconds and offers it ("Load it at
+m:ss"), never reloading by itself; until you press, it keeps streaming the version it loaded (the
+server holds that file open, so a render swapping a new one in can't change what's playing). The
+browser is opened again only if
 no page is open. The server stops on `studio review --stop`, or by itself after
 `STUDIO_REVIEW_IDLE_HOURS` (default 4) with no page open. A broken config file never fails a make:
 review mode just stays off, with a note. `STUDIO_AUTO_REVIEW=0|1` overrides the setting.
@@ -112,7 +114,7 @@ that moment), double-click the timeline, use **Comment** in the top bar, or the 
 thumbnail, title, chapter, the description, a post or a privacy flag. Comments show on the
 timeline, in the Comments band and on the thing they're about, with their status: **new** (waiting
 for Claude), **picked up** (Claude is on it), **done** (with a line saying what changed). The page
-polls for changes, so status moves without a reload, and a new render reloads the page. A comment
+polls for changes, so status moves without a reload, and a new render is offered, not forced. A comment
 nobody picked up yet can be taken back. Each one saves to `review/requests.json`:
 
 ```json
@@ -206,3 +208,14 @@ POST.
 `studio make` and `studio review` also write the page to `review/index.html`. Opened as a file it
 plays the video and clips and shows everything, read-only, and says to run `studio review` to
 decide.
+
+## Decisions render by themselves
+
+Decisions saved on the page (a privacy choice, a clip kept or dropped, a thumbnail) render without
+anyone running `studio make`: once the video is out of date with them and you've stopped deciding
+for about 20 seconds, the review server starts `studio make` in the background (output in
+`review/make.log`, owner-only). Nothing on the page moves while it runs; a banner says it's
+rendering, and when it lands the page offers the new version instead of reloading. Decisions
+saved during a render start one more when it ends. One make runs per work folder at a time,
+whoever started it (the page, an agent or a terminal): a second waits for the first.
+`STUDIO_NO_AUTO_MAKE=1` turns this off, and the banner goes back to showing the command.
