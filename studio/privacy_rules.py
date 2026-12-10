@@ -153,22 +153,16 @@ def _phone_hits(line: str) -> list[str]:
 
 @dataclass
 class Rules:
-    private_terms: list[tuple[re.Pattern, str]]  # (pattern, severity)
+    private_terms: list[tuple[re.Pattern, str, int]]  # (pattern, severity, its number in the list)
 
     @classmethod
     def load(cls, path: Path | None) -> Rules:
         terms = []
-        if path and Path(path).exists():
-            for raw in Path(path).read_text().splitlines():
-                raw = raw.strip()
-                if not raw or raw.startswith("#"):
-                    continue
-                sev = AUTO if raw.startswith("!") else REVIEW
-                raw = raw.lstrip("!").strip()
-                try:
-                    terms.append((re.compile(raw, re.I), sev))
-                except re.error:
-                    terms.append((re.compile(re.escape(raw), re.I), sev))
+        for n, (raw, sev) in enumerate(term_lines(path), 1):
+            try:
+                terms.append((re.compile(raw, re.I), sev, n))
+            except re.error:
+                terms.append((re.compile(re.escape(raw), re.I), sev, n))
         return cls(terms)
 
     def classify(self, line: str) -> list[Hit]:
@@ -205,10 +199,24 @@ class Rules:
                 hits.append(Hit("url", REVIEW, "private or preview URL", mask(m.group(0))))
         for m in SENSITIVE_WORDS.finditer(line):
             hits.append(Hit("sensitive", REVIEW, m.group(0).lower(), ""))
-        for rx, sev in self.private_terms:
+        for rx, sev, n in self.private_terms:
             if rx.search(line):
-                hits.append(Hit("private term", sev, "a term from your private list", ""))
+                # Which term, by its number in the list: the term itself stays in the owner's file.
+                hits.append(Hit("private term", sev, f"private term {n}", ""))
         return _dedupe(hits)
+
+
+def term_lines(path: Path | None) -> list[tuple[str, str]]:
+    """The private terms file's entries in order: (pattern, severity). Blank lines and comments
+    don't count, so "private term 3" is the third entry."""
+    out = []
+    if path and Path(path).exists():
+        for raw in Path(path).read_text().splitlines():
+            raw = raw.strip()
+            if not raw or raw.startswith("#"):
+                continue
+            out.append((raw.lstrip("!").strip(), AUTO if raw.startswith("!") else REVIEW))
+    return out
 
 
 def _dedupe(hits: Iterable[Hit]) -> list[Hit]:

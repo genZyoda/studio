@@ -35,7 +35,7 @@ def _params(w: Work) -> dict:
         "width": p.get("sample_width", SAMPLE_WIDTH),
         "level": p.get("ocr", "accurate"),
         "terms": terms.read_text() if terms.exists() else "",
-        "rules_version": 3,
+        "rules_version": 4,
     }
 
 

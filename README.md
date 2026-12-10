@@ -77,8 +77,13 @@ finished steps are skipped, and only what depends on a change runs again.
   `kit/thumbnail.jpg`, blur boxes you draw join the manual blurs. Red privacy flags (keys, emails,
   IDs, phone numbers) are blurred automatically; undo any of them. Amber flags (addresses, private
   URLs, billing screens, your own private terms) are blurred unless you choose "Leave it".
-  **Tell Claude what to change** (in the top bar, and on every card and clip) saves what you want
-  changed to `review/requests.json`, with the moment in the video, for your agent to pick up.
+  **Comments** go anywhere (press C while a video or clip plays, double-click the timeline, or the
+  💬 on a clip, thumbnail, title, chapter or flag) and save to `review/requests.json`, each with
+  its status (new, picked up, done with what changed); `review_on_comment` in your config runs your
+  own command when new ones arrive, so an agent picks them up without you relaying them. With
+  `privacy_mode = "flag"`, nothing is blurred until you choose **Blur it** on a flag: sightings of
+  the same thing are one decision, riskiest first, and `studio export` refuses while one is open.
+  `review_port` gives the page one address you can bookmark (`studio review --link` prints it).
   `studio make` ends with a short summary (how many things need you, new requests, the review
   command, the video's path) that an agent can paste as its whole status message;
   `studio review <workdir> --summary` prints it any time. `review/index.html` is the same page as

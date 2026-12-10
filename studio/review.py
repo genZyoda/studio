@@ -15,6 +15,7 @@ messages POST to /api/request (review/requests.json), and `studio review --stop`
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -28,7 +29,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import autoreview, decisions, owner_requests
+from . import autoreview, comment_hook, config, decisions, owner_requests
 from .workdir import Work
 
 # Files the page may load, by folder in the work folder (names only: no "/" or leading dot).
@@ -54,11 +55,34 @@ def csp(nonce: str) -> str:
 WATCHING_S = 150.0
 
 
+def page_token(w: Work) -> str:
+    """This work folder's page token, kept in review/token (owner-only) so the link stays the same
+    across restarts and can be bookmarked. A new one is made if it's missing or malformed."""
+    p = w / "review" / "token"
+    try:
+        t = p.read_text().strip()
+        if re.fullmatch(r"[A-Za-z0-9_-]{16,64}", t):
+            return t
+    except OSError:
+        pass
+    t = secrets.token_urlsafe(16)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".part")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        fh.write(t + "\n")
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, p)
+    return t
+
+
 def serve(
     w: Work, port: int = 0, open_browser: bool = True, idle_s: float | None = None, register: bool = True
 ) -> None:
     """Serve until Ctrl-C, `studio review --stop`, or idle_s seconds with no request at all."""
-    token = secrets.token_urlsafe(16)
+    token = page_token(w)
+    cookie_name = "studio_review_" + hashlib.sha256(token.encode()).hexdigest()[:12]
+    hook = comment_hook.Dispatcher(w)
     priv = (w / "privacy").resolve()
     screen = Path(w.source["screen"])
     seen = {"any": time.time(), "poll": 0.0}
@@ -84,6 +108,13 @@ def serve(
                 continue
         return "-"
 
+    def reqs_rev() -> str:
+        try:
+            st = owner_requests.path(w).stat()
+            return f"{st.st_size}.{st.st_mtime_ns}"
+        except OSError:
+            return "-"
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):  # quiet
             pass
@@ -106,13 +137,15 @@ def serve(
                 jar.load(self.headers.get("cookie", ""))
             except CookieError:
                 return ""
-            name = f"studio_review_{self._port()}"  # cookies ignore ports
+            name = cookie_name  # cookies ignore ports, and one port serves many work folders over time
             return jar[name].value if name in jar else ""
 
         def _ok_token(self) -> bool:
-            return any(
-                secrets.compare_digest(t, token) for t in (self._query_token(), self._cookie_token()) if t
-            )
+            # A token in the URL must be this folder's own: an old tab for another video carries
+            # its own token, and must not ride on this folder's cookie.
+            q = self._query_token()
+            t = q or self._cookie_token()
+            return bool(t) and secrets.compare_digest(t, token)
 
         def _allowed(self) -> bool:
             if self._ok_host() and self._ok_token():
@@ -135,7 +168,11 @@ def serve(
                 watching = time.time() - seen["poll"] < WATCHING_S
                 if "probe=1" not in (urlparse(self.path).query or ""):
                     seen["poll"] = time.time()
-                return self._json({"pid": os.getpid(), "rev": rev(), "watching": watching})
+                return self._json(
+                    {"pid": os.getpid(), "rev": rev(), "watching": watching, "reqs": reqs_rev()}
+                )
+            if path == "/api/requests":  # comments and their status (the page polls it)
+                return self._json({"requests": owner_requests.load(w)})
             if path == "/api/decisions":  # the privacy report's own API
                 return self._json({"version": 1, "flags": decisions.load(w).get("privacy") or {}})
             if path == "/media/screen":
@@ -159,7 +196,13 @@ def serve(
             if origin is not None and origin not in tuple(f"http://{h}" for h in self._hosts()):
                 return self.send_error(HTTPStatus.FORBIDDEN)
             path = urlparse(self.path).path
-            if path not in ("/api/state", "/api/decisions", "/api/request", "/api/shutdown"):
+            if path not in (
+                "/api/state",
+                "/api/decisions",
+                "/api/request",
+                "/api/request/remove",
+                "/api/shutdown",
+            ):
                 return self.send_error(HTTPStatus.NOT_FOUND)
             try:
                 n = int(self.headers.get("content-length", ""))
@@ -183,7 +226,13 @@ def serve(
                 saved = owner_requests.add(w, body)
                 if not saved:
                     return self.send_error(HTTPStatus.BAD_REQUEST)
+                hook.poke()  # the owner's comment command runs once they stop typing
                 return self._json({"ok": True, "request": saved, "requests": owner_requests.load(w)})
+            if path == "/api/request/remove":  # take back a comment nobody picked up yet
+                rid = body.get("id")
+                if not isinstance(rid, str) or not owner_requests.remove(w, [rid], only_new=True):
+                    return self.send_error(HTTPStatus.BAD_REQUEST)
+                return self._json({"ok": True, "requests": owner_requests.load(w)})
             if path == "/api/decisions":  # privacy choices only (the standalone report)
                 flags = body.get("flags")
                 if not isinstance(flags, dict):
@@ -207,6 +256,7 @@ def serve(
             }
 
         def _page(self):
+            seen["poll"] = time.time()  # a page just opened counts as watched before its first poll
             from . import stills
             from .review_page import build, page_html
 
@@ -216,9 +266,7 @@ def serve(
             stills.attach(w, m, make=True)
             data = page_html(m, nonce=nonce).encode()
             self.send_response(HTTPStatus.OK)
-            self.send_header(
-                "set-cookie", f"studio_review_{self._port()}={token}; Path=/; HttpOnly; SameSite=Strict"
-            )
+            self.send_header("set-cookie", f"{cookie_name}={token}; Path=/; HttpOnly; SameSite=Strict")
             self.send_header("content-security-policy", csp(nonce))
             self._common("text/html; charset=utf-8", len(data))
             self.end_headers()
@@ -263,9 +311,7 @@ def serve(
             else:
                 self.send_response(HTTPStatus.OK)
             if set_cookie:
-                self.send_header(
-                    "set-cookie", f"studio_review_{self._port()}={token}; Path=/; HttpOnly; SameSite=Strict"
-                )
+                self.send_header("set-cookie", f"{cookie_name}={token}; Path=/; HttpOnly; SameSite=Strict")
             length = end - start + 1
             self._common(ctype, length)
             self.send_header("accept-ranges", "bytes")
@@ -283,8 +329,35 @@ def serve(
                         return
                     left -= len(chunk)
 
-    httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    want = port or (config.user_settings_quiet().review_port or 0)
+    try:
+        httpd = ThreadingHTTPServer(("127.0.0.1", want), Handler)
+    except OSError:
+        if port:
+            raise
+        httpd = None
+        # The bookmark follows the video being reviewed now: another folder's review server
+        # holding it is stopped, unless its page is open (then this page gets a free port).
+        older = autoreview.holder(config.studio_root(), want, w) if want else None
+        if older is not None:
+            info = autoreview.live(older) or {}
+            # Only a server that answered, and said no page is open, gives the port up; a busy
+            # one (no answer) or one whose page is open keeps it.
+            if "rev" not in info or info.get("watching", True):
+                older = None
+        if older is not None and autoreview.stop(older):
+            for _ in range(20):
+                try:
+                    httpd = ThreadingHTTPServer(("127.0.0.1", want), Handler)
+                    break
+                except OSError:
+                    time.sleep(0.1)
+        if httpd is None:
+            print(f"[studio] review: port {want} is taken, so this page gets another", flush=True)
+            httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     httpd.daemon_threads = True
+    if owner_requests.undispatched(w):  # comments saved while no command could run
+        hook.poke()
     url = f"http://127.0.0.1:{httpd.server_address[1]}/?token={token}"
     if register:
         autoreview.write_registry(w, httpd.server_address[1], token)
@@ -319,6 +392,7 @@ def serve(
         pass
     finally:
         stopping.set()
+        hook.cancel()
         httpd.server_close()
         if register:
             autoreview.clear_registry(w)

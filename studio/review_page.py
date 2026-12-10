@@ -17,8 +17,8 @@ import shlex
 import sys
 from pathlib import Path
 
-from . import decisions, owner_requests, planning, stills
-from .timeline import fmt_clock, map_range, words_from_whisper
+from . import decisions, owner_requests, planning, privacy_groups, stills
+from .timeline import fmt_clock, map_range, segments, words_from_whisper
 from .workdir import Work, read_json
 
 OPEN_LINE = 14.0  # seconds of speech quoted for how an edit opens and ends
@@ -134,6 +134,43 @@ def _edits(w: Work, words, duration: float, rendered: str | None, active: str) -
                 }
             )
     return out, compares
+
+
+def _cut_at(tl: dict | None, src: float) -> float | None:
+    """Where a cut sits in the finished video: just after the last kept moment before it."""
+    if not tl:
+        return None
+    best = None
+    for seg in segments(tl):
+        if seg["src_end"] <= src + 0.05:
+            p = seg["prog_start"] + seg["src_end"] - seg["src_start"]
+            if best is None or seg["src_end"] > best[0]:
+                best = (seg["src_end"], p)
+    return round(best[1], 2) if best else 0.0
+
+
+def _cuts(plan: dict, tl: dict | None) -> list[dict]:
+    """The plan's editorial cuts, so the owner can bring any back."""
+    out = []
+    for i, c in enumerate(plan.get("cuts") or []):
+        if not isinstance(c, dict):
+            continue
+        try:
+            a, b = float(c["source_in"]), float(c["source_out"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        out.append(
+            {
+                "n": i,
+                "source_in": round(a, 2),
+                "source_out": round(b, 2),
+                "seconds": round(b - a, 1),
+                "kind": str(c.get("kind") or ""),
+                "why": str(c.get("why") or ""),
+                "prog": _cut_at(tl, a),
+            }
+        )
+    return out
 
 
 def _step_states(w: Work) -> list[str]:
@@ -284,6 +321,21 @@ def build(w: Work, with_states: bool = True) -> dict:
         privacy = report_data(w)
         privacy["screen_exists"] = Path(w.source["screen"]).exists()
         privacy["screen_rel"] = None
+    groups = []
+    flag_group: dict[str, str] = {}
+    if privacy is not None or privacy_groups.agent_flags(w):
+        for g in privacy_groups.groups(w, tl, dec, with_terms=True):
+            g = dict(g)
+            for fid in g["flags"]:
+                flag_group[fid] = g["id"]
+            sights = g.pop("sightings")
+            g["sightings"] = [
+                {k: s_[k] for k in ("t0", "t1", "box", "prog") if k in s_} for s_ in sights[:60]
+            ]
+            g["more"] = max(0, len(sights) - 60)
+            g.pop("regions", None)
+            g.pop("flags", None)
+            groups.append(g)
 
     outputs = [str(video_path)] if video_path.exists() else []
     outputs += [str(p) for p in (srt, w / "kit" / "upload-kit.md", w / "kit" / "thumbnail.jpg") if p.exists()]
@@ -308,6 +360,11 @@ def build(w: Work, with_states: bool = True) -> dict:
         "thumbnails": thumbnails,
         "kit": kit,
         "privacy": privacy,
+        "privacy_mode": privacy_groups.mode(w),
+        "groups": groups,
+        "flag_group": flag_group,
+        "screen_size": list(w.source.get("screen_size") or []) if (w / "source.json").exists() else [],
+        "cuts": _cuts(plan, tl),
         "metrics": _metrics(w),
         "outputs": outputs,
         "decisions": dec,
@@ -332,16 +389,15 @@ def open_items(m: dict, dec: dict | None = None) -> list[dict]:
     """The open decisions and checks (the page's "Needs you" list, same rules as its script)."""
     dec = m["decisions"] if dec is None else dec
     items = []
-    priv = m.get("privacy")
-    if priv:
-        chosen = dec.get("privacy") or {}
-        pend = [
-            f
-            for f in priv["flags"]
-            if f["severity"] == "review" and f.get("in_cut") is not False and f["id"] not in chosen
-        ]
-        if pend:
-            items.append({"kind": "privacy-flags", "label": f"{len(pend)} privacy flags to review"})
+    chosen_groups = dec.get("flags") or {}
+    for g in m.get("groups") or []:
+        if (
+            g.get("in_cut", True)
+            and g.get("decision") is None
+            and not g.get("implicit")
+            and g["id"] not in chosen_groups
+        ):
+            items.append({"kind": "flag", "label": g["title"]})
     done_checks = dec.get("checks") or {}
     for c in m["checks"]:
         if c["id"] not in done_checks:
@@ -357,6 +413,7 @@ def open_items(m: dict, dec: dict | None = None) -> list[dict]:
 
 
 KIND_WORDS = {
+    "flag": "privacy flag",
     "privacy-flags": "privacy flags",
     "privacy": "privacy check",
     "listen": "listen",
@@ -383,16 +440,29 @@ def summary(w: Work, m: dict | None = None) -> str:
         lines.append(f"Video: {m['video']['path']}")
     if m["stale"]:
         lines.append(f"Decisions not rendered yet: {m['make_cmd']}")
-    new = [r for r in m.get("requests") or [] if r["status"] == "new"]
+    reqs = m.get("requests") or []
+    new = [r for r in reqs if r["status"] == "new"]
+    working = [r for r in reqs if r["status"] == "picked_up"]
     if new:
-        lines.append(f"\n{len(new)} new {'request' if len(new) == 1 else 'requests'} from the review page:")
+        lines.append(f"\n{len(new)} new {'comment' if len(new) == 1 else 'comments'} from the review page:")
         for r in new:
             where = " · ".join(
-                x for x in (fmt_clock(r["video_t"]) if r["video_t"] is not None else "", r["label"]) if x
+                x
+                for x in (
+                    fmt_clock(r["video_t"]) if r.get("video_t") is not None else "",
+                    f"{r['clip_t']:.1f} s into the clip" if r.get("clip_t") is not None else "",
+                    r["label"],
+                )
+                if x
             )
-            lines.append(f"- {'[' + where + '] ' if where else ''}{r['text']}")
+            lines.append(f"- {r['id']} {'[' + where + '] ' if where else ''}{r['text']}")
         ids = " ".join(shlex.quote(r["id"]) for r in new if r["id"])
-        lines.append(f"Once you've picked them up: studio review {_shell(w.path)} --handled {ids or 'all'}")
+        lines.append(f"Once you've picked them up: studio review {_shell(w.path)} --picked-up {ids or 'all'}")
+        lines.append(f"When each is done: studio review {_shell(w.path)} --done <id> --reply 'what changed'")
+    if working:
+        lines.append(
+            f"{len(working)} comment{' is' if len(working) == 1 else 's are'} picked up and not done yet."
+        )
     return "\n".join(lines)
 
 

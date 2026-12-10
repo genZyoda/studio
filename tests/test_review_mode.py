@@ -46,14 +46,14 @@ def test_requests_save_clean_and_hand_off(tmp_path):
         len(items) == 2 and len(items[1]["text"]) == owner_requests.MAX_TEXT and items[1]["video_t"] is None
     )
     text = summary(w, build(w, with_states=False))
-    assert "2 new requests from the review page" in text and "[0:12 · Listen: x] cut the joke" in text
-    assert f"--handled {r['id']} {items[1]['id']}" in text  # the exact ones it listed
+    assert "2 new comments from the review page" in text and "[0:12 · Listen: x] cut the joke" in text
+    assert f"--picked-up {r['id']} {items[1]['id']}" in text  # the exact ones it listed
     late = owner_requests.add(w, {"text": "sent while the agent was working"})
     assert owner_requests.mark_handled(w, [r["id"], items[1]["id"]]) == 2
     assert [x["id"] for x in owner_requests.open_requests(w)] == [late["id"]]  # not marked unseen
     assert owner_requests.mark_handled(w) == 1
     assert owner_requests.open_requests(w) == []
-    assert "new request" not in summary(w, build(w, with_states=False))
+    assert "new comment" not in summary(w, build(w, with_states=False))
 
 
 def test_a_broken_requests_file_is_kept_aside_not_overwritten(tmp_path):

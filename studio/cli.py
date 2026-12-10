@@ -346,19 +346,41 @@ def cmd_review(a) -> None:
         stopped = autoreview.stop_all(config.studio_root())
         print("\n".join(f"Stopped review mode for {p}" for p in stopped) or "No review mode running.")
         return
-    if not a.workdir:
-        raise SystemExit("studio review: give a work folder (or --stop to stop every review server)")
-    w = Work(Path(a.workdir).expanduser())
+    if a.workdir:
+        w = Work(Path(a.workdir).expanduser())
+    else:  # the video worked on last
+        w = autoreview.latest(config.studio_root())
+        if w is None:
+            raise SystemExit(f"studio review: no work folders in {config.studio_root()}; give one")
     if not (w / "source.json").exists():
         raise SystemExit(f"{a.workdir}: not a studio work folder")
     if a.stop:
         print("Stopped review mode." if autoreview.stop(w) else "No review mode running for it.")
         return
-    if a.handled is not None:
-        if not a.handled:
-            raise SystemExit("studio review --handled: give the ids --summary listed (or `all`)")
-        n = owner_requests.mark_handled(w, None if a.handled == ["all"] else a.handled)
-        print(f"Marked {n} request{'' if n == 1 else 's'} handled.")
+    picked = a.picked_up if a.picked_up is not None else a.handled
+    if picked is not None:
+        if not picked:
+            raise SystemExit("studio review --picked-up: give the ids --summary listed (or `all`)")
+        n = owner_requests.mark_picked_up(w, None if picked == ["all"] else picked)
+        print(f"Marked {n} comment{'' if n == 1 else 's'} picked up.")
+        return
+    if a.done is not None:
+        if not a.done or not (a.reply or "").strip():
+            raise SystemExit("studio review --done ID... --reply 'what changed': both are needed")
+        n = owner_requests.mark_done(w, a.done, a.reply)
+        print(f"Marked {n} comment{'' if n == 1 else 's'} done.")
+        return
+    if a.remove:
+        n = owner_requests.remove(w, a.remove)
+        print(f"Removed {n} comment{'' if n == 1 else 's'}.")
+        return
+    if a.link:  # the page's link, starting the server in the background if it isn't running
+        info = autoreview.start(w, open_page=False, quiet=True)
+        if not info:
+            raise SystemExit(
+                f"studio review: the review server didn't start; see {w / 'review' / 'server.log'}"
+            )
+        print(autoreview.url(info))
         return
     if not a.summary:
         running = autoreview.live(w)
@@ -382,6 +404,16 @@ def cmd_review(a) -> None:
         open_browser=not a.no_open,
         idle_s=autoreview.idle_seconds() if a.background else None,
     )
+
+
+def cmd_export(a) -> None:
+    """Copy what gets uploaded into export/, only once every privacy flag is decided and rendered."""
+    from . import export
+
+    w = Work(Path(a.workdir).expanduser())
+    if not (w / "source.json").exists():
+        raise SystemExit(f"{a.workdir}: not a studio work folder")
+    export.run(w)
 
 
 def cmd_steps(a) -> None:
@@ -538,16 +570,30 @@ def main(argv: list[str] | None = None) -> None:
         help="print what needs you, and the new requests from the page, and exit",
     )
     s.add_argument(
-        "--handled",
+        "--picked-up",
         nargs="*",
         metavar="ID",
-        help="mark these requests handled after picking them up (the ids --summary lists, or `all`)",
+        help="mark these comments picked up (the ids --summary lists, or `all`)",
+    )
+    s.add_argument("--handled", nargs="*", metavar="ID", help=argparse.SUPPRESS)  # the old name
+    s.add_argument("--done", nargs="*", metavar="ID", help="mark these comments done (with --reply)")
+    s.add_argument("--reply", help="with --done: what changed, shown on the comment")
+    s.add_argument("--remove", nargs="+", metavar="ID", help="delete these comments")
+    s.add_argument(
+        "--link", action="store_true", help="print the page's link, starting review mode if needed"
     )
     s.add_argument(
         "--stop", action="store_true", help="stop review mode for this work folder (or, without one, all)"
     )
     s.add_argument("--background", action="store_true", help=argparse.SUPPRESS)  # review mode's own server
     s.set_defaults(fn=cmd_review)
+
+    s = sub.add_parser(
+        "export",
+        help="copy the video, clips, thumbnail and kit into export/ (refuses while privacy flags are undecided)",
+    )
+    s.add_argument("workdir")
+    s.set_defaults(fn=cmd_export)
 
     s = sub.add_parser("steps", help="list the steps")
     s.set_defaults(fn=cmd_steps)

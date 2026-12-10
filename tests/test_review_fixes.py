@@ -169,7 +169,7 @@ def test_review_server_needs_the_token_everywhere_and_its_own_host(review_server
     status, _, body = _get(port, "/media/screen", headers={"Cookie": jar, "Range": "bytes=-10"})
     assert status == 206 and len(body) == 10
     assert _get(port, "/media/screen", headers={"Cookie": jar, "Range": "bytes=5000-"})[0] == 416
-    assert _get(port, "/media/screen", headers={"Cookie": "studio_review_1=wrong"})[0] == 403
+    assert _get(port, "/media/screen", headers={"Cookie": jar.split("=")[0] + "=wrong"})[0] == 403
 
 
 def test_tool_paths_under_the_studio_folder_still_count_as_heavy(monkeypatch):

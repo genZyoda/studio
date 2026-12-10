@@ -7,9 +7,24 @@ from its owner. It is built so an agent's status message can be one line plus th
 studio review ~/Movies/studio/<name>            # serve it and open the browser
 studio review ~/Movies/studio/<name> --no-open
 studio review ~/Movies/studio/<name> --summary  # print what needs you, and new requests, and exit
-studio review ~/Movies/studio/<name> --handled <id>...  # mark the requests --summary listed as picked up
+studio review ~/Movies/studio/<name> --picked-up <id>...       # an agent is on these comments
+studio review ~/Movies/studio/<name> --done <id> --reply "..."  # done, with what changed
+studio review --link                            # the page's link for the video worked on last (starts it if needed)
 studio review --stop                            # stop review mode (every work folder, or name one)
+studio export ~/Movies/studio/<name>            # gather the upload files; refuses while a privacy flag is open
 ```
+
+With no work folder, `studio review` uses the one worked on last.
+
+## One link
+
+The page's token is kept in `review/token` (owner-only), so its link stays the same across
+restarts. With `review_port = <port>` in the owner's studio config, the page for the video worked
+on last gets that port, so the link can be bookmarked: a review server for another video that
+holds it with no page open is stopped and the newer one takes it, while one whose page is open
+keeps it (the newer page gets a free port). `review_idle_hours = 0` keeps the server running instead of
+stopping after four hours with no page open. `studio review --link` prints the link, starting the
+server in the background if it isn't running.
 
 ## Review mode (no commands)
 
@@ -24,9 +39,33 @@ no page is open. The server stops on `studio review --stop`, or by itself after
 `STUDIO_REVIEW_IDLE_HOURS` (default 4) with no page open. A broken config file never fails a make:
 review mode just stays off, with a note. `STUDIO_AUTO_REVIEW=0|1` overrides the setting.
 
+## Privacy: flags, and who decides
+
+The privacy scan finds the same thing many times (a URL is a new flag every time a page scrolls).
+The page groups sightings into **decisions**: every flag with the same kind and masked text is one
+group, and an agent can describe things the scan can't name (a chat sidebar, a memory answer) as
+**agent flags** in `review/notes.json`, which may also `join` scan groups so one thing is one
+decision (see `studio/privacy_groups.py` for the format). Each decision shows a frame of the
+recording with the flagged box drawn on it, what it shows, why it's flagged, how often and how long
+it's on screen in the cut, and a button per sighting that jumps the video there. Riskiest first:
+secrets, card numbers, emails, phone numbers and the agent's own high-risk flags, then addresses,
+ids and private URLs, then your private terms (one decision per term), then ordinary words that
+sit near private things.
+
+Two modes:
+
+- **flag** (`privacy_mode = "flag"` in the owner's config, or `"mode": "flag"` in a plan's
+  `privacy`): nothing is blurred until you choose **Blur it**. Blur boxes a plan asked for become
+  flags too.
+- **blur** (the default): red flags and agent flags are blurred and amber ones follow the plan's
+  `pending`, until you choose otherwise.
+
+Either way `studio export` refuses while any decision in the cut is open, and every individual
+sighting is still listed under "Every sighting, and the original recording".
+
 ## The page
 
-One dark editing bay, then a coloured band per part:
+One dark editing bay, then a band per part:
 
 - **The bay**: the rendered video large (captions, chapters, the current chapter's name on it), a
   **timeline** under it with a frame from every chapter and lanes marking the checks, privacy flags
@@ -36,7 +75,7 @@ One dark editing bay, then a coloured band per part:
   moment in the video (or the recording, for a check outside the cut). Click a card to jump the
   video there and box its span on the timeline; decide it and the next card is ready. Decided cards
   fold away with an Undo. Cards:
-  - privacy flags not reviewed yet (amber flags in the cut), one card with "Blur all" or one by one;
+  - privacy decisions not made yet, riskiest first, each with "Blur it" or "Keep it visible";
   - checks a planner or agent asked for (`listen`, `check`, `privacy`): "Sounds right" or "Needs a
     fix" with an optional note, or for privacy, "Draw a blur box" (drag it over the recording; it
     is blurred for the check's whole span) or "Fine as is";
@@ -52,7 +91,9 @@ One dark editing bay, then a coloured band per part:
 - **Upload kit**: a YouTube watch page built from the kit (the picked thumbnail, a title you can
   switch between the options, the description with chapters), then the chapters, tags and post
   drafts, each with a copy button.
-- **Privacy**: the privacy report, with the original recording.
+- **Privacy flags**: every decision (above), then every sighting with the original recording.
+- **Cut from the video**: the plan's editorial cuts with why, a frame and "Bring it back".
+- **Comments**: every comment with its status and, once done, what changed.
 - **Footer**: total time, each step's time and peak memory, and the output paths.
 
 When decisions have changed since the last `studio make`, a banner says so.
@@ -64,22 +105,39 @@ served (and when `studio make` writes `review/index.html`) and cached in `review
 file's name hashes the file it came from (path, size, modification time) and the moment, so a new
 render gets new frames and stills nothing uses are removed. They never leave the machine.
 
-## Tell Claude: `review/requests.json`
+## Comments: `review/requests.json`
 
-"Tell Claude what to change" is in the top bar (for anything, with the video's current time) and on
-every card and clip (prefilled with that moment's time). Each message saves to
-`review/requests.json`:
+Comment on anything: press **C** while the video or a clip plays (it pauses and opens a comment at
+that moment), double-click the timeline, use **Comment** in the top bar, or the 💬 on a card, clip,
+thumbnail, title, chapter, the description, a post or a privacy flag. Comments show on the
+timeline, in the Comments band and on the thing they're about, with their status: **new** (waiting
+for Claude), **picked up** (Claude is on it), **done** (with a line saying what changed). The page
+polls for changes, so status moves without a reload, and a new render reloads the page. A comment
+nobody picked up yet can be taken back. Each one saves to `review/requests.json`:
 
 ```json
 {"version": 1, "requests": [
-  {"id": "a1b2c3d4", "at": "2026-01-01T12:00:00+0000", "text": "At 14:23: say it more slowly",
-   "item": "check:c1a2b3c4d5e", "label": "Listen: ...", "video_t": 863.1, "status": "new"}
+  {"id": "a1b2c3d4", "at": "2026-01-01T12:00:00+0000", "text": "say it more slowly",
+   "item": "clip:c1-hook", "label": "Clip c1-hook (9:16) at 0:04", "video_t": 863.1, "clip_t": 4.2,
+   "status": "done", "reply": "Slowed the line to 0.9x", "picked_at": "...", "done_at": "..."}
 ]}
 ```
 
 `studio review <workdir> --summary` (and the end of `studio make`) lists the new ones for the
-agent; `studio review <workdir> --handled <id>...` marks the ones it listed as picked up (`all` for every new one). Nothing is sent anywhere: the file
-is the hand-off.
+agent; `--picked-up <id>...` marks them picked up (`all` for every new one) and `--done <id>
+--reply "..."` finishes one with what changed.
+
+### Comments reach an agent by themselves
+
+With `review_on_comment = ["<command>", ...]` in the owner's studio config, the review server runs
+that command once new comments are saved and the owner has stopped typing for a moment
+(`STUDIO_COMMENT_DEBOUNCE_S`, default 45 s), with `STUDIO_WORKDIR`, `STUDIO_REQUEST_IDS` and
+`STUDIO_REQUEST_COUNT` in its environment and nothing else from the page. What it does is the
+owner's choice (for example, start an agent session in their own app that runs `--summary`,
+`--picked-up` and `--done`). Each comment is handed over once; if the command fails, they're handed
+back and tried again with the next comment or server start, and one still not picked up 15
+minutes after it was handed over is handed over again then too. Its output goes to `review/hook.log`
+(owner-only). studio itself contacts nothing.
 
 ## Decisions: `review/decisions.json`
 
