@@ -14,7 +14,7 @@ import pytest
 from studio import cap, cli, decisions, owner_requests, taste
 from studio.planning import _cap_section
 from studio.steps.kit import chapters as kit_chapters
-from studio.workdir import write_json
+from studio.workdir import Work, write_json
 
 from .test_review_page import _plan, _work
 
@@ -370,3 +370,91 @@ def test_caps_words_in_the_kit_are_redacted(tmp_path, monkeypatch):
     write_json(w / "source.json", {**w.source, "origin": str(a)})
     cap.fetch(w, lambda u: VTT if u.endswith(".vtt") else _share_page())
     assert "made-up" not in cap.description(w).lower()
+
+
+def test_private_spans_are_masked_in_every_text_field(tmp_path, fake_db, monkeypatch):
+    db, _ = fake_db
+    terms = tmp_path / "terms.txt"
+    terms.write_text("zebracorn\n")
+    monkeypatch.setenv("STUDIO_PRIVATE_TERMS", str(terms))
+    plan = _plan(
+        title="Zebracorn launch",
+        cuts=[{"source_in": 10, "source_out": 14, "kind": "retake", "why": "zebracorn said twice"}],
+        chapters=[{"title": "Meet zebracorn", "source_time": 0}],
+    )
+    w = _work(tmp_path, {"edit": plan})
+    write_json(
+        w / "review" / "notes.json",
+        {"flags": [{"title": "zebracorn tab", "what": "zebracorn's inbox", "why": "mail to a@example.com",
+                    "regions": [{"t0": 1, "t1": 2, "x": 0, "y": 0, "w": 40, "h": 40}]}]},
+    )  # fmt: skip
+    r = owner_requests.add(w, {"text": "Hide the zebracorn tab please", "item": "video"})
+    owner_requests.mark_done(w, [r["id"]], "Blurred zebracorn")
+    taste.sync(w)
+    con = sqlite3.connect(db)
+    dump = "\n".join(
+        str(row)
+        for t in ("videos", "proposals", "decisions", "outcomes")
+        for row in con.execute(f"SELECT * FROM {t}")
+    )
+    assert "zebracorn" not in dump.lower() and "a@example.com" not in dump
+    assert "Hide the [private term 1] tab please" in dump  # only the span goes
+    assert "[email]" in dump and con.execute("SELECT name FROM videos").fetchone() == (
+        "[private term 1] launch",
+    )
+
+
+def test_full_resync_of_one_video_keeps_the_others_queue(tmp_path, fake_db, monkeypatch):
+    db, _ = fake_db
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    a = _taste_work(tmp_path / "a")
+    b = _taste_work(tmp_path / "b")
+    b = Work(b.path.rename(b.path.with_name("other-video")))  # another video, another id
+    taste.sync(a)
+    gone = owner_requests.add(a, {"text": "taken back", "item": "video"})
+    taste.sync(a)
+    monkeypatch.setenv("FAKE_OFFLINE", "1")
+    owner_requests.add(a, {"text": "waiting comment", "item": "video"})
+    owner_requests.remove(a, [gone["id"]])
+    taste.sync(a)
+    waiting = taste.pending()
+    assert waiting > 0
+    with open(taste.home() / "queue.jsonl", "a") as fh:
+        fh.write('{"op": "nonsense"}\n')  # not an op: skipped, never a crash
+    r = taste.sync(b, full=True)
+    assert taste.pending() >= waiting + r["queued"]  # A's rows and its delete are still queued
+    monkeypatch.delenv("FAKE_OFFLINE")
+    assert taste.flush()["error"] is None and taste.pending() == 0
+    comments = [
+        c for (c,) in sqlite3.connect(db).execute("SELECT comment FROM decisions WHERE source='comment'")
+    ]
+    assert comments == ["waiting comment"]
+
+
+def test_an_automatic_flush_waits_after_a_failure(tmp_path, fake_db, monkeypatch, capsys):
+    _, calls = fake_db
+    w = _taste_work(tmp_path)
+    monkeypatch.setenv("FAKE_OFFLINE", "1")
+    assert taste.sync(w)["error"]
+    n = len(calls.read_text().splitlines())
+    owner_requests.add(w, {"text": "another", "item": "video"})
+    r = taste.sync(w, patient=True)
+    assert (
+        r["error"].startswith("waiting after the last failure") and len(calls.read_text().splitlines()) == n
+    )
+    cli.main(["taste", "status"])
+    assert "last failure: wrangler exited 1" in capsys.readouterr().out
+    monkeypatch.delenv("FAKE_OFFLINE")
+    assert taste.flush()["error"] is None and taste.last_error() is None
+    assert not (taste.home() / "wrangler-logs").exists()  # wrangler's log folder is removed after each call
+
+
+def test_a_half_written_or_odd_meta_file_is_never_shared(tmp_path):
+    d = tmp_path / "one.cap"
+    d.mkdir()
+    for text in ("{", "[]", '{"sharing": "yes"}', '{"sharing": {"link": 3}}'):
+        (d / "recording-meta.json").write_text(text)
+        assert cap.share_link(d) is None
+    (d / "recording-meta.json").write_text('{"sharing": {"link": "https://cap.so/s/abcdef123\\n"}}')
+    assert cap.share_link(d) == "https://cap.so/s/abcdef123"

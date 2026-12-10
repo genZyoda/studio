@@ -75,11 +75,15 @@ def meta_files(w: Work) -> list[Path]:
 
 
 def share_link(cap_dir: Path) -> str | None:
-    meta = (
-        read_json(cap_dir / "recording-meta.json", {}) if (cap_dir / "recording-meta.json").exists() else {}
-    )
-    link = ((meta.get("sharing") or {}) if isinstance(meta, dict) else {}).get("link")
-    return link if isinstance(link, str) and SHARE.match(link.strip()) else None
+    """The take's Cap share link, or None (never shared, or a meta file Cap is still writing)."""
+    try:
+        meta = read_json(cap_dir / "recording-meta.json", {})
+    except (OSError, ValueError):
+        return None
+    sharing = meta.get("sharing") if isinstance(meta, dict) else None
+    link = sharing.get("link") if isinstance(sharing, dict) else None
+    link = link.strip() if isinstance(link, str) else ""
+    return link if SHARE.match(link) else None
 
 
 HOSTS = ("cap.so", "v.cap.so")
@@ -224,15 +228,20 @@ def fetch_take(t: dict, get=_get) -> dict:
         page = parse_share(get(link))
         if not page.get("owner"):
             return {**base, "shared": False, "reason": "the share page had no video ids"}
-        vtt = get(f"https://v.cap.so/{page['owner']}/{page['video']}/transcription.vtt")
     except Exception as e:  # noqa: BLE001 (anything from the network or the page: Cap never stops the make)
         return {**base, "shared": False, "reason": f"couldn't reach Cap ({type(e).__name__})"}
     off = t["offset"]
-    cues = [
-        {**c, "t0": c["t0"] + off, "t1": c["t1"] + off} for c in parse_vtt(vtt) if c["t0"] < t["duration"]
-    ]
+    extra = {}
+    try:
+        vtt = get(f"https://v.cap.so/{page['owner']}/{page['video']}/transcription.vtt")
+        cues = [
+            {**c, "t0": c["t0"] + off, "t1": c["t1"] + off} for c in parse_vtt(vtt) if c["t0"] < t["duration"]
+        ]
+    except Exception as e:  # noqa: BLE001 (the summary and chapters are still worth keeping)
+        cues, extra = [], {"reason": f"couldn't reach Cap for the transcript ({type(e).__name__})"}
     return {
         **base,
+        **extra,
         "shared": True,
         "title": page.get("title", ""),
         "summary": page.get("summary", ""),
@@ -314,8 +323,15 @@ def description(w: Work) -> str:
 def offline(w: Work) -> bool:
     """Whether the last fetch couldn't reach Cap for a shared take (worth trying again)."""
     p = w / "cap" / "cap.json"
-    doc = read_json(p, {}) if p.exists() else {}
-    return any(str(t.get("reason", "")).startswith("couldn't reach Cap") for t in doc.get("takes", []))
+    try:
+        doc = read_json(p, {}) if p.exists() else {}
+    except (OSError, ValueError):
+        return True
+    takes_ = doc.get("takes") if isinstance(doc, dict) else None
+    return any(
+        isinstance(t, dict) and str(t.get("reason", "")).startswith("couldn't reach Cap")
+        for t in (takes_ if isinstance(takes_, list) else [])
+    )
 
 
 def offsets_file(w: Work) -> list[Path]:

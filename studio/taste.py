@@ -97,11 +97,25 @@ def wrangler() -> str | None:
 def _env() -> dict:
     """wrangler's environment: never its own log files (they'd keep the owner's words for 30
     days), and the owner's account when they have more than one."""
-    env = {**os.environ, "WRANGLER_WRITE_LOGS": "false", "WRANGLER_SEND_METRICS": "false"}
+    env = {
+        **os.environ,
+        "WRANGLER_WRITE_LOGS": "false",
+        "WRANGLER_SEND_METRICS": "false",
+        # Older wrangler ignores WRANGLER_WRITE_LOGS: its logs go to a folder removed after each call.
+        "WRANGLER_LOG_PATH": str(_log_dir()),
+    }
     account = config.user_settings_quiet().taste_account
     if account:
         env["CLOUDFLARE_ACCOUNT_ID"] = account
     return env
+
+
+def _log_dir() -> Path:
+    return home() / "wrangler-logs"
+
+
+def _drop_logs() -> None:
+    shutil.rmtree(_log_dir(), ignore_errors=True)
 
 
 def _error_line(text: str) -> str:
@@ -178,12 +192,55 @@ def _phrases(w: Work) -> list[dict]:
     ]
 
 
+def scrubber():
+    """A function that masks private spans in any text (or any strings inside lists and dicts):
+    a term from the owner's private list becomes "[private term N]", and secrets, emails and ids
+    become their kind. Only the span goes, so a comment around it keeps its meaning."""
+    from .privacy_rules import EMAIL, LONG_HEX, TOKEN_PATTERNS, UUID, Rules
+
+    rules = Rules.load(config.private_terms_file())
+    pats = [(rx, f"[private term {n}]") for rx, _sev, n in rules.private_terms if not rx.match("")]
+    pats += [(rx, "[secret]") for _name, rx in TOKEN_PATTERNS]
+    pats += [(EMAIL, "[email]"), (UUID, "[id]"), (LONG_HEX, "[id]")]
+
+    def scrub(v):
+        if isinstance(v, str):
+            for rx, label in pats:
+                v = rx.sub(label, v)
+            return v
+        if isinstance(v, list):
+            return [scrub(x) for x in v]
+        if isinstance(v, dict):
+            return {k: scrub(x) for k, x in v.items()}
+        return v
+
+    return scrub
+
+
+TEXT_COLUMNS = ("item", "transcript", "reason", "comment", "name")
+JSON_COLUMNS = ("proposal", "result")
+
+
+def _scrubbed(tables: dict[str, list[dict]]) -> dict[str, list[dict]]:
+    scrub = scrubber()
+    for rs in tables.values():
+        for r in rs:
+            for c in TEXT_COLUMNS:
+                if isinstance(r.get(c), str):
+                    r[c] = scrub(r[c])
+            for c in JSON_COLUMNS:
+                if isinstance(r.get(c), str):
+                    r[c] = json.dumps(scrub(json.loads(r[c])), ensure_ascii=False, sort_keys=True)
+    return tables
+
+
 def _num(x: object) -> float | None:
     return float(x) if isinstance(x, (int, float)) and not isinstance(x, bool) else None
 
 
 def rows(w: Work) -> dict[str, list[dict]]:
-    """The work folder as rows: what the agent proposed, what the owner did, what came of it."""
+    """The work folder as rows: what the agent proposed, what the owner did, what came of it.
+    Every text in them has its private spans masked (see scrubber)."""
     from . import decisions as decisions_mod
     from . import owner_requests, privacy_groups
     from . import review_page as rp
@@ -260,9 +317,8 @@ def rows(w: Work) -> dict[str, list[dict]]:
             "flag",
             t0,
             t1,
-            # A private term's "what" is the scanner's mask (its first letters and length): left out.
+            # "what" is the scanner's mask (the value's first letters and its length): left out.
             {"kind": g.get("kind"), "title": g.get("title"), "risk": g.get("risk"),
-             "what": "" if g.get("kind") == "private term" else g.get("what"),
              "sightings": g.get("count"), "seconds_in_cut": g.get("seconds")},
             g.get("why", ""),
             by=g.get("source", "scan"),
@@ -368,7 +424,9 @@ def rows(w: Work) -> dict[str, list[dict]]:
         "cut_seconds": _num(tl.get("duration")),
         "updated_at": now,
     }
-    return {"videos": [video], "proposals": list(props.values()), "decisions": decs, "outcomes": outs}
+    return _scrubbed(
+        {"videos": [video], "proposals": list(props.values()), "decisions": decs, "outcomes": outs}
+    )
 
 
 def _digest(row: dict) -> str:
@@ -421,7 +479,7 @@ def schema_sql() -> str:
 ORDER = {"videos": 0, "proposals": 1, "decisions": 2, "outcomes": 3}
 
 
-def sync(w: Work, full: bool = False, flush_now: bool = True) -> dict:
+def sync(w: Work, full: bool = False, flush_now: bool = True, patient: bool = False) -> dict:
     """Queue the rows that changed since the last sync (all of them with full), then flush."""
     if not db_name():
         return {"queued": 0, "sent": 0, "error": "taste_db isn't set"}
@@ -431,11 +489,13 @@ def sync(w: Work, full: bool = False, flush_now: bool = True) -> dict:
         state_file.parent.mkdir(exist_ok=True, mode=0o700)
         old = read_json(state_file, {}) if state_file.exists() else {}
         q = home() / "queue.jsonl"
-        if full:
-            # Everything again from scratch: the queue is rebuilt, so a statement the database
-            # refused (a new or restored database missing rows) can't keep blocking it.
-            _write_private(q, "")
         current = rows(w)
+        if full:
+            # This video again from scratch: its queued upserts are replaced (so one the database
+            # refused, a new or restored database missing rows, can't keep blocking the queue).
+            # Other videos' rows and every queued delete stay.
+            lines = q.read_text().splitlines() if q.exists() else []
+            _write_private(q, "".join(ln + "\n" for ln in lines if not _upsert_of(ln, vid)))
         outcome_of = {
             **(old.get("_outcome_of") or {}),
             **{o["id"]: o["decision_id"] for o in current["outcomes"]},
@@ -449,7 +509,7 @@ def sync(w: Work, full: bool = False, flush_now: bool = True) -> dict:
                 h = _digest(r)
                 new[table][r["id"]] = h
                 if full or (old.get(table) or {}).get(r["id"]) != h:
-                    ops.append({"op": "upsert", "table": table, "row": r})
+                    ops.append({"op": "upsert", "table": table, "row": r, "video": vid})
                 if table == "decisions" and r["source"] == "comment" and r["status"] == "done":
                     kept_done.add(r["id"])
         # A comment taken back, or a decision undone, leaves the dataset too (outcomes first). A
@@ -462,7 +522,7 @@ def sync(w: Work, full: bool = False, flush_now: bool = True) -> dict:
                 if (rid if table == "decisions" else outcome_of.get(rid)) in kept_done:
                     new[table][rid] = old[table][rid]
                     continue
-                ops.append({"op": "delete", "table": table, "id": rid})
+                ops.append({"op": "delete", "table": table, "id": rid, "video": vid})
         new["_done"] = sorted(kept_done & set(new["decisions"]))
         new["_outcome_of"] = {k: v for k, v in outcome_of.items() if k in new["outcomes"]}
         if ops:
@@ -480,8 +540,21 @@ def sync(w: Work, full: bool = False, flush_now: bool = True) -> dict:
         _write_private(state_file, json.dumps(new))
     out = {"queued": len(ops), "sent": 0, "error": None}
     if flush_now:
-        out.update(flush())
+        out.update(flush(patient=patient))
     return out
+
+
+def _upsert_of(line: str, vid: str) -> bool:
+    """Whether a queued line is an upsert of this video's rows."""
+    try:
+        op = json.loads(line)
+    except ValueError:
+        return False
+    if not isinstance(op, dict) or op.get("op") != "upsert":
+        return False
+    row = op.get("row") if isinstance(op.get("row"), dict) else {}
+    owner = op.get("video") or row.get("video_id") or (row.get("id") if op.get("table") == "videos" else None)
+    return owner == vid
 
 
 def _execute_file(sql: str) -> tuple[bool, str]:
@@ -505,16 +578,31 @@ def _execute_file(sql: str) -> tuple[bool, str]:
         return False, f"wrangler didn't finish ({type(e).__name__})"
     finally:
         path.unlink(missing_ok=True)
+        _drop_logs()
     if r.returncode != 0:
         return False, f"wrangler exited {r.returncode}: {_error_line((r.stderr or '') + (r.stdout or ''))}"
     return True, ""
 
 
-def flush() -> dict:
-    """Send the queue to the database. On failure (offline, signed out) it stays queued."""
+BACKOFF = 60  # seconds an automatic flush waits after a failure
+
+
+def last_error() -> dict | None:
+    p = home() / "last-error.json"
+    doc = read_json(p, None) if p.exists() else None
+    return doc if isinstance(doc, dict) else None
+
+
+def flush(patient: bool = False) -> dict:
+    """Send the queue to the database. On failure (offline, signed out, a statement refused) it
+    stays queued and the failure is kept for `studio taste status`; a patient (automatic) flush
+    waits a minute after a failure instead of retrying on every save."""
     if not db_name():
         return {"sent": 0, "error": "taste_db isn't set"}
     with _locked():
+        failed = last_error()
+        if patient and failed and time.time() - float(failed.get("at") or 0) < BACKOFF:
+            return {"sent": 0, "error": f"waiting after the last failure: {failed.get('error')}"}
         for stale in home().glob("flush-*.sql"):  # left by a process stopped mid-flush
             stale.unlink(missing_ok=True)
         q = home() / "queue.jsonl"
@@ -526,13 +614,13 @@ def flush() -> dict:
         first = True
         while sent < len(lines):
             chunk = lines[sent : sent + BATCH]
-            ops = []
+            stmts = []
             for ln in chunk:
                 try:
-                    ops.append(json.loads(ln))
-                except ValueError:
-                    continue
-            sql = "\n".join(([schema_sql()] if first else [DEFER_FK]) + [statement(op) for op in ops])
+                    stmts.append(statement(json.loads(ln)))
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    continue  # a line cut short or not an op: nothing to send
+            sql = "\n".join(([schema_sql()] if first else [DEFER_FK]) + stmts)
             ok, err = _execute_file(sql)
             if not ok:
                 error = err
@@ -540,6 +628,10 @@ def flush() -> dict:
             first = False
             sent += len(chunk)
         _write_private(q, "".join(ln + "\n" for ln in lines[sent:]))
+        if error:
+            _write_private(home() / "last-error.json", json.dumps({"at": time.time(), "error": error}))
+        else:
+            (home() / "last-error.json").unlink(missing_ok=True)
     return {"sent": sent, "error": error}
 
 
@@ -568,7 +660,7 @@ class Syncer:
 
     def _fire(self) -> None:
         with contextlib.suppress(Exception):  # the dataset never breaks the review page
-            sync(self.w)
+            sync(self.w, patient=True)
 
     def cancel(self) -> None:
         with self._lock:
@@ -657,19 +749,27 @@ def query(sql: str) -> list[dict]:
     if not bin_ or not name:
         raise SystemExit("taste: set taste_db (and taste_wrangler if wrangler isn't on PATH) in "
                          f"{config.user_config_file()}")  # fmt: skip
-    r = subprocess.run(
-        [bin_, "d1", "execute", name, "--remote", "--json", "--command", sql],
-        cwd=str(home()),
-        capture_output=True,
-        text=True,
-        timeout=WRANGLER_TIMEOUT,
-        stdin=subprocess.DEVNULL,
-        env=_env(),
-    )
+    try:
+        r = subprocess.run(
+            [bin_, "d1", "execute", name, "--remote", "--json", "--command", sql],
+            cwd=str(home()),
+            capture_output=True,
+            text=True,
+            timeout=WRANGLER_TIMEOUT,
+            stdin=subprocess.DEVNULL,
+            env=_env(),
+        )
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise SystemExit(f"taste: wrangler didn't finish ({type(e).__name__})") from None
+    finally:
+        _drop_logs()
     if r.returncode != 0:
         raise SystemExit(f"taste: wrangler exited {r.returncode}: {_error_line(r.stderr + r.stdout)}")
-    doc = json.loads(r.stdout)
-    return [row for part in doc for row in part.get("results") or []]
+    try:
+        doc = json.loads(r.stdout)
+        return [row for part in doc for row in part.get("results") or []]
+    except (ValueError, TypeError, AttributeError):
+        raise SystemExit("taste: wrangler's answer wasn't the JSON expected") from None
 
 
 def export(out: Path | None = None) -> tuple[Path, int]:

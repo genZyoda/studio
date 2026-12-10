@@ -455,13 +455,17 @@ def cmd_taste(a) -> None:
     if a.action == "flush":
         r = taste.flush()
     elif a.action == "status":
-        print(f"database: {taste.db_name()}, waiting to be sent: {taste.pending()}")
+        failed = taste.last_error()
+        print(
+            f"database: {taste.db_name()}, waiting to be sent: {taste.pending()}"
+            + (f", last failure: {failed.get('error')}" if failed else "")
+        )
         return
     else:
         w = Work(Path(a.workdir).expanduser()) if a.workdir else autoreview.latest(config.studio_root())
         if w is None or not (w / "source.json").exists():
             raise SystemExit("studio taste sync: give a studio work folder")
-        r = taste.sync(w, full=a.full)
+        r = taste.sync(w, full=a.full, patient=a.quiet)  # --quiet: the automatic, detached sync
     if not a.quiet:
         print(
             f"queued {r.get('queued', 0)}, sent {r['sent']}, waiting {taste.pending()}"

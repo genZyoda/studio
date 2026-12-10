@@ -30,14 +30,18 @@ With no `taste_db`, nothing is kept. D1's Time Travel (point-in-time restore) is
 | `meta` | setting | `schema_version` |
 
 Ids are stable (the video plus the page's item id), so a re-render or a re-sync updates rows
-instead of adding them. A comment taken back leaves the dataset too.
+instead of adding them. A comment taken back leaves the dataset too. The id is the work
+folder's name, and numbered items (`cut:3`, `chapter:1`) follow the current plan: after a
+re-plan, a numbered item is the new plan's, so keep one folder per video.
 
 ## When it's written
 
 Automatically: the review server syncs a few seconds after a decision or a comment is saved (and
 once when it starts), and `studio review --picked-up/--done/--remove` sync in the background. A
 sync queues only the rows that changed (`<studio root>/_taste/queue.jsonl`, owner-only) and sends
-them with one `wrangler d1 execute`. Offline or signed out, the queue waits for the next sync.
+them with one `wrangler d1 execute`. Offline or signed out, the queue waits for the next sync;
+after a failure the automatic syncs wait a minute before trying again, and `studio taste status`
+shows the failure. `--full` replaces only that folder's queued rows.
 
 ```sh
 studio taste sync [WORKDIR] [--full]   # catch a work folder up (a backfill); --full resends every row
@@ -62,6 +66,8 @@ The file is written owner-only under `<studio root>/_taste/exports/` (or `--out`
 ## Privacy
 
 The dataset holds the owner's words and what was on their screen. It stays in their own account
-and on their Mac: never in a repository, a log line or anywhere public. Private terms appear only
-by number ("a term from your private list"), never as the term. Copying it anywhere else is the
+and on their Mac: never in a repository, a log line or anywhere public. Every text field (transcript
+windows, reasons, titles, flags, comments, replies) is masked before it's queued: a term from the
+private list becomes "[private term N]", and secrets, emails and ids become their kind; only the
+span goes, so a comment keeps its meaning. Copying it anywhere else is the
 owner's call.
