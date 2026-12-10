@@ -352,7 +352,7 @@ const rkey=r=>r.id||('~'+r.at+'~'+r.text);
 const savedNow=new Map(),takenBack=new Set();
 function mergeReq(list){if(!Array.isArray(list))return;const ids=new Set(list.map(rkey));const now=Date.now();
   for(const [k,t] of savedNow)if(ids.has(k)||now-t>120000)savedNow.delete(k);
-  REQ=[...list.filter(r=>!takenBack.has(rkey(r))),...REQ.filter(r=>savedNow.has(rkey(r))&&!ids.has(rkey(r)))].sort((a,b)=>(a.at||'').localeCompare(b.at||''))}
+  REQ=[...list.filter(r=>!takenBack.has(rkey(r))),...REQ.filter(r=>savedNow.has(rkey(r))&&!ids.has(rkey(r))&&!takenBack.has(rkey(r)))].sort((a,b)=>(a.at||'').localeCompare(b.at||''))}
 const $=id=>document.getElementById(id);
 const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
 function h(tag,attrs,...kids){const e=document.createElement(tag);for(const [k,v] of Object.entries(attrs||{})){if(v==null||v===false)continue;
@@ -470,7 +470,7 @@ const drafts={};
 function sentFor(item){return REQ.filter(r=>r.item===item)}
 async function sendRequest(o){inflight++;
   try{const r=await fetch(api('/api/request'),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(o)});
-  if(!r.ok)throw new Error(r.status);const j=await r.json();if(j.request)savedNow.set(rkey(j.request),Date.now());mergeReq(j.requests);return j.request}finally{inflight--}}
+  if(!r.ok)throw new Error(r.status);const j=await r.json();mergeReq(j.requests);if(j.request)savedNow.set(rkey(j.request),Date.now());return j.request}finally{inflight--}}
 function tellBox(o){/* o: {item,label,t,light} */
   const wrap=h('div',{class:'tell'});const d=drafts[o.item]||(drafts[o.item]={open:false,text:''});
   const sent=sentFor(o.item);
@@ -519,7 +519,7 @@ function reqRow(r){const st=STATUS[r.status]||STATUS.new;const el=h('div',{class
   if(r.reply)el.append(h('div',{class:'reply'},h('b',{},'What changed: '),r.reply));
   if(r.status==='new'&&served)el.append(h('div',{class:'row',style:'margin-top:6px'},h('button',{class:'small',type:'button',onclick:()=>takeBack(r)},'Take it back')));
   return el}
-async function takeBack(r){inflight++;try{const x=await fetch(api('/api/request/remove'),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({id:r.id})});if(!x.ok)throw new Error(x.status);const j=await x.json();takenBack.add(rkey(r));mergeReq(j.requests);renderAll()}catch(e){toast('Couldn’t take it back: Claude may have picked it up')}finally{inflight--}}
+async function takeBack(r){inflight++;try{const x=await fetch(api('/api/request/remove'),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({id:r.id})});if(!x.ok)throw new Error(x.status);const j=await x.json();takenBack.add(rkey(r));savedNow.delete(rkey(r));mergeReq(j.requests);renderAll()}catch(e){toast('Couldn’t take it back: Claude may have picked it up')}finally{inflight--}}
 function renderComments(){const s=$('comments');s.textContent='';const n={new:0,picked_up:0,done:0};for(const r of REQ)n[r.status]=(n[r.status]||0)+1;
   s.append(h('div',{class:'bh'},h('h2',{},'Comments'),h('p',{},REQ.length?[n.new?n.new+' new':'',n.picked_up?n.picked_up+' picked up':'',n.done?n.done+' done':''].filter(Boolean).join(' · ')+'. They reach Claude by themselves; each shows what changed once it’s done.':'Comment on anything: press C while a video or clip plays, double-click the timeline, or use 💬 on a clip, thumbnail, title, chapter or flag.'),
     h('span',{class:'grow'}),h('button',{class:'ink',type:'button',disabled:ro,onclick:()=>openComposer(mainCtx())},'💬 New comment')));

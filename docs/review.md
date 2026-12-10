@@ -20,8 +20,9 @@ With no work folder, `studio review` uses the one worked on last.
 
 The page's token is kept in `review/token` (owner-only), so its link stays the same across
 restarts. With `review_port = <port>` in the owner's studio config, the page for the video worked
-on last always gets that port (another video's page, opened at the same time, gets a free one),
-so the link can be bookmarked. `review_idle_hours = 0` keeps the server running instead of
+on last gets that port, so the link can be bookmarked: a review server for another video that
+holds it with no page open is stopped and the newer one takes it, while one whose page is open
+keeps it (the newer page gets a free port). `review_idle_hours = 0` keeps the server running instead of
 stopping after four hours with no page open. `studio review --link` prints the link, starting the
 server in the background if it isn't running.
 
@@ -134,7 +135,8 @@ that command once new comments are saved and the owner has stopped typing for a 
 `STUDIO_REQUEST_COUNT` in its environment and nothing else from the page. What it does is the
 owner's choice (for example, start an agent session in their own app that runs `--summary`,
 `--picked-up` and `--done`). Each comment is handed over once; if the command fails, they're handed
-back and tried again with the next comment or server start. Its output goes to `review/hook.log`
+back and tried again with the next comment or server start, and one still not picked up 15
+minutes after it was handed over is handed over again then too. Its output goes to `review/hook.log`
 (owner-only). studio itself contacts nothing.
 
 ## Decisions: `review/decisions.json`

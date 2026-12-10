@@ -433,8 +433,71 @@ def test_the_bookmark_port_moves_to_the_video_being_reviewed(tmp_path, monkeypat
 
 
 def test_a_stale_poll_never_hides_a_comment_just_saved():
+    import re
+    import shutil
+    import subprocess
     from pathlib import Path
 
     page = (Path(review.__file__).parent / "review_page.html").read_text()
     assert "REQ=j.requests" not in page  # every list from the server goes through mergeReq
-    assert "savedNow.set(rkey(j.request)" in page and "takenBack.add(rkey(r))" in page
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node isn't installed")
+    code = "\n".join(
+        re.search(p, page, re.S).group(0)
+        for p in (
+            r"const rkey=.*?;\n",
+            r"const savedNow=.*?;\n",
+            r"function mergeReq\(list\).*?localeCompare\(b\.at\|\|''\)\)\}",
+        )
+    )
+    script = (
+        code
+        + """
+let REQ=[];const a={id:'a',at:'1'},b={id:'b',at:'2'};
+const stale=[a];
+// save b: the server answers with [a, b]; the page then marks b as just saved
+mergeReq([a,b]);savedNow.set(rkey(b),Date.now());
+mergeReq(stale);  // an older poll answers after the save
+const afterStale=REQ.map(r=>r.id).join();
+// take b back: an older poll must not bring it back either
+takenBack.add(rkey(b));savedNow.delete(rkey(b));mergeReq([a]);mergeReq([a,b]);
+console.log(afterStale+'|'+REQ.map(r=>r.id).join());
+"""
+    )
+    out = subprocess.run(
+        [node, "-e", script.replace("const savedNow", "var savedNow")], capture_output=True, text=True
+    )
+    assert out.stdout.strip() == "a,b|a", out.stderr
+
+
+def test_an_open_review_page_keeps_the_bookmark(tmp_path, monkeypatch):
+    from studio import autoreview
+
+    monkeypatch.setattr(autoreview, "holder", lambda root, port, mine: tmp_path)
+    monkeypatch.setattr(autoreview, "live", lambda w: {"watching": True})
+    stopped = []
+    monkeypatch.setattr(autoreview, "stop", lambda w: stopped.append(w) or True)
+    import socket
+    import threading
+
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    s.listen()
+    port = s.getsockname()[1]
+    cfg = tmp_path / "cfg.toml"
+    cfg.write_text(f"review_port = {port}\n")
+    monkeypatch.setenv("STUDIO_CONFIG", str(cfg))
+    monkeypatch.setenv("STUDIO_NO_COMMENT_HOOK", "1")
+    w = _work(tmp_path, {"edit": _plan()})
+    printed = []
+    monkeypatch.setattr(review, "print", lambda *a, **k: printed.append(a[0]), raising=False)
+    threading.Thread(
+        target=review.serve, args=(w,), kwargs={"open_browser": False, "register": False}, daemon=True
+    ).start()
+    for _ in range(100):
+        if any("token=" in p for p in printed):
+            break
+        time.sleep(0.05)
+    s.close()
+    assert stopped == [] and not any(f":{port}/" in p for p in printed if "token=" in p)

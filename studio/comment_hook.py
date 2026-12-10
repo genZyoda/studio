@@ -13,7 +13,8 @@ and nothing else from the page (never its token). What the command does is the o
 start an agent session in their own app, send a notification, anything. studio itself never
 contacts anything. Each comment is handed to the command once (dispatched_at in
 review/requests.json); a command that couldn't start, or exits with an error, hands them back, so
-the next comment (or the next server start) tries again. Output goes to review/hook.log (owner-only).
+the next comment (or the next server start) tries again; so does one nobody picked up within 15
+minutes of being handed over. Output goes to review/hook.log (owner-only).
 """
 
 from __future__ import annotations

@@ -336,8 +336,10 @@ def serve(
             raise
         httpd = None
         # The bookmark follows the video being reviewed now: another folder's review server
-        # holding it is stopped (its page says so and can be reopened with `studio review`).
+        # holding it is stopped, unless its page is open (then this page gets a free port).
         older = autoreview.holder(config.studio_root(), want, w) if want else None
+        if older is not None and (autoreview.live(older) or {}).get("watching"):
+            older = None
         if older is not None and autoreview.stop(older):
             for _ in range(20):
                 try:
