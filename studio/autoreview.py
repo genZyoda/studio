@@ -29,9 +29,17 @@ from .workdir import Work
 IDLE_HOURS = 4.0
 
 
-def idle_seconds() -> float:
+def idle_seconds() -> float | None:
+    """How long a background review server waits with no page open: STUDIO_REVIEW_IDLE_HOURS, else
+    review_idle_hours in the owner's config, else IDLE_HOURS. None (0 hours in the config): it stays
+    up, so a bookmarked link keeps working."""
+    env = os.environ.get("STUDIO_REVIEW_IDLE_HOURS")
+    if env is None:
+        conf = config.user_settings_quiet().review_idle_hours
+        if conf is not None:
+            return None if conf == 0 else max(60.0, conf * 3600)
     try:
-        h = float(os.environ.get("STUDIO_REVIEW_IDLE_HOURS", IDLE_HOURS))
+        h = float(env if env is not None else IDLE_HOURS)
     except ValueError:
         h = IDLE_HOURS
     if not math.isfinite(h) or h <= 0:
@@ -187,9 +195,11 @@ def open_browser(link: str) -> None:
         pass
 
 
-def start(w: Work, wait: float = 20.0) -> dict | None:
+def start(w: Work, wait: float = 20.0, open_page: bool = True, quiet: bool = False) -> dict | None:
     """Review mode for this work folder: reuse its server or start one in the background."""
     info = live(w)
+    if info and (quiet or not open_page):
+        return info
     if info:
         if info.get("watching"):
             print(f"Review mode: the open page reloads with this render ({url(info)})")
@@ -203,7 +213,8 @@ def start(w: Work, wait: float = 20.0) -> dict | None:
     os.chmod(log, 0o600)
     with os.fdopen(fd, "ab") as fh:
         subprocess.Popen(
-            [sys.executable, "-m", "studio", "review", str(w.path), "--background"],
+            [sys.executable, "-m", "studio", "review", str(w.path), "--background"]
+            + ([] if open_page else ["--no-open"]),
             stdin=subprocess.DEVNULL,
             stdout=fh,
             stderr=subprocess.STDOUT,
@@ -216,7 +227,10 @@ def start(w: Work, wait: float = 20.0) -> dict | None:
         time.sleep(0.25)
         info = live(w)
         if info:
-            print(f"Review mode is open in your browser: {url(info)}\n(stop it with: studio review --stop)")
+            if not quiet:
+                print(
+                    f"Review mode is open in your browser: {url(info)}\n(stop it with: studio review --stop)"
+                )
             return info
     print(f"[studio] review mode didn't start; see {log}", file=sys.stderr)
     return None
@@ -241,6 +255,28 @@ def stop(w: Work) -> bool:
             pass
     registry(w).unlink(missing_ok=True)
     return True
+
+
+def latest(root: Path) -> Work | None:
+    """The work folder used most recently (its last render, decision or comment)."""
+    best, when = None, -1.0
+    for src in root.glob("*/source.json"):
+        w = Work(src.parent)
+        t = 0.0
+        for p in (
+            w / "review" / "requests.json",
+            w / "review" / "decisions.json",
+            w / "review" / "rendered.json",
+            w / ".studio" / "done" / "render.json",
+            src,
+        ):
+            try:
+                t = max(t, p.stat().st_mtime)
+            except OSError:
+                continue
+        if t > when:
+            best, when = w, t
+    return best
 
 
 def stop_all(root: Path) -> list[Path]:

@@ -81,6 +81,17 @@ def wanted(w: Work, m: dict) -> dict[str, tuple[Path, float]]:
     for c in m.get("checks") or []:
         if f"ck:{c['id']}" not in out and screen and screen.is_file():
             out[f"ck:{c['id']}"] = (screen, max(0.0, float(c["source_in"]) + 0.5))
+    if screen and screen.is_file():
+        # A privacy decision: the recording itself at a sighting in the cut, so the page can draw
+        # the flagged box over it in the recording's own pixels.
+        for g in m.get("groups") or []:
+            sights = g.get("sightings") or []
+            s_ = next((x for x in sights if x.get("prog") is not None), sights[0] if sights else None)
+            if s_:
+                t = float(s_["t0"]) + min(0.5, max(0.0, (float(s_["t1"]) - float(s_["t0"])) / 2))
+                out[f"fg:{g['id']}"] = (screen, t)
+        for c in m.get("cuts") or []:
+            out[f"cut:{c['n']}"] = (screen, float(c["source_in"]) + min(2.0, float(c["seconds"]) / 3))
     for c in m.get("clips") or []:
         for shape, rel in (c.get("files") or {}).items():
             secs = float(c.get("seconds") or 3)

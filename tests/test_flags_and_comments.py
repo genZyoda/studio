@@ -1,0 +1,327 @@
+"""Privacy flags as grouped decisions, flag mode, export, and comments that reach an agent
+(synthetic work folders only)."""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+import time
+
+import pytest
+
+from studio import cli, comment_hook, config, decisions, export, owner_requests, privacy_groups, review
+from studio.privacy_rules import Rules
+from studio.review_page import build, open_items, summary
+from studio.steps.render import _settings, privacy_boxes
+from studio.workdir import write_json
+
+from .test_review_page import _plan, _req, _work, server  # noqa: F401  (the server fixture)
+
+
+def _flag(fid, kind, label, masked, t0, t1, box, severity="review"):
+    return {
+        "id": fid,
+        "kind": kind,
+        "label": label,
+        "masked": masked,
+        "severity": severity,
+        "t0": t0,
+        "t1": t1,
+        "box": box,
+        "frame": "000001.jpg",
+        "samples": 1,
+    }
+
+
+def _with_flags(tmp_path, plan=None):
+    w = _work(tmp_path, {"edit": plan or _plan()})
+    flags = [
+        _flag("f1", "url", "private or preview URL", "ht•••• (40 chars)", 1, 3, [10, 10, 200, 30]),
+        _flag("f2", "url", "private or preview URL", "ht•••• (40 chars)", 10, 12, [10, 40, 200, 60]),
+        _flag("f3", "url", "private or preview URL", "ht•••• (40 chars)", 20, 22, [10, 10, 200, 30]),
+        _flag("f4", "email", "email address", "so•••• (20 chars)", 30, 33, [300, 300, 500, 320], "auto"),
+        _flag("f5", "sensitive", "password", "", 40, 42, [50, 50, 120, 70]),
+    ]
+    write_json(w / "privacy" / "flags.json", {"version": 1, "screen_size": [1280, 720], "flags": flags})
+    return w
+
+
+def _flag_mode(monkeypatch, tmp_path, extra=""):
+    cfg = tmp_path / "cfg.toml"
+    cfg.write_text('privacy_mode = "flag"\n' + extra)
+    monkeypatch.setenv("STUDIO_CONFIG", str(cfg))
+
+
+# ----------------------------------------------------------------------------- grouping
+
+
+def test_repeats_are_one_decision_riskiest_first(tmp_path):
+    w = _with_flags(tmp_path)
+    gs = privacy_groups.groups(w)
+    assert [g["kind"] for g in gs] == ["email", "url", "sensitive"]  # riskiest first
+    url = gs[1]
+    assert url["count"] == 3 and sorted(url["flags"]) == ["f1", "f2", "f3"]
+    assert url["title"] == "A private or preview URL" and url["decision"] is None
+    assert gs[0]["risk"] == "high" and gs[2]["risk"] == "low"
+
+
+def test_an_agent_flag_joins_scan_groups_and_adds_its_own_regions(tmp_path):
+    w = _with_flags(tmp_path)
+    key = privacy_groups.scan_key(
+        {"kind": "url", "label": "private or preview URL", "masked": "ht•••• (40 chars)"}
+    )
+    write_json(
+        w / "review" / "notes.json",
+        {
+            "flags": [
+                {
+                    "id": "worker-url",
+                    "title": "Your worker URL",
+                    "what": "in the address bar",
+                    "why": "it's your back office",
+                    "risk": "high",
+                    "joins": [key],
+                    "regions": [{"t0": 50, "t1": 55, "x": 0, "y": 0, "w": 300, "h": 40}],
+                },
+                {"title": "no regions and no joins: dropped"},
+            ]
+        },
+    )
+    gs = privacy_groups.groups(w)
+    ids = [g["id"] for g in gs]
+    assert "worker-url" in ids and len(gs) == 3  # the URL group became the agent's decision
+    g = next(g for g in gs if g["id"] == "worker-url")
+    assert g["count"] == 4 and g["title"] == "Your worker URL" and g["risk"] == "high"
+    assert ids[0] == "worker-url"  # an agent's high risk ranks with the email
+
+
+def test_private_terms_are_numbered_so_each_term_is_its_own_decision(tmp_path, monkeypatch):
+    terms = tmp_path / "terms.txt"
+    terms.write_text("# my terms\nAcmeCorp\n\n!Zorblax\n")
+    rules = Rules.load(terms)
+    assert [h.label for h in rules.classify("AcmeCorp and Zorblax")] == ["private term 1", "private term 2"]
+    monkeypatch.setenv("STUDIO_PRIVATE_TERMS", str(terms))
+    assert (
+        privacy_groups._title("private term", "private term 2", privacy_groups._term_names())
+        == "Private term: “Zorblax”"
+    )
+
+
+# ----------------------------------------------------------------------------- what gets blurred
+
+
+def test_blur_mode_keeps_the_old_defaults(tmp_path):
+    w = _with_flags(
+        tmp_path, _plan(privacy={"manual": [{"t0": 5, "t1": 6, "x": 0, "y": 0, "w": 50, "h": 50}]})
+    )
+    flags, regions = privacy_groups.blur_targets(w)
+    assert {f["id"] for f in flags} == {"f1", "f2", "f3", "f4", "f5"}  # auto, and pending = blur
+    assert regions == [{"t0": 5.0, "t1": 6.0, "x": 0, "y": 0, "w": 50, "h": 50}]
+    assert not privacy_groups.uses_groups(w) and "blurs" not in _settings(w)  # old fingerprint
+
+
+def test_flag_mode_blurs_only_what_the_owner_marks(tmp_path, monkeypatch):
+    _flag_mode(monkeypatch, tmp_path)
+    manual = {"t0": 5, "t1": 6, "x": 0, "y": 0, "w": 50, "h": 50}
+    w = _with_flags(tmp_path, _plan(privacy={"manual": [manual]}))
+    assert privacy_groups.blur_targets(w) == ([], [])  # nothing until decided, the email included
+    gs = privacy_groups.groups(w)
+    plan_group = next(g for g in gs if g["source"] == "plan")
+    url = next(g for g in gs if g["kind"] == "url")
+    decisions.save(
+        w,
+        {
+            "flags": {url["id"]: "blur", plan_group["id"]: "blur"},
+            "privacy": {"f2": "keep"},
+            "blurs": [{"t0": 8, "t1": 9, "x": 400, "y": 400, "w": 40, "h": 40}],
+        },
+    )
+    flags, regions = privacy_groups.blur_targets(w)
+    assert {f["id"] for f in flags} == {"f1", "f3"}  # one sighting kept on its own
+    assert {(r["t0"], r["x"]) for r in regions} == {(5.0, 0), (8.0, 400)}  # the plan's box, the owner's box
+    st = _settings(w)
+    assert st["privacy_mode"] == "flag" and st["blurs"] == privacy_boxes(w, st)
+    assert read_mirror(w)["groups"] == {url["id"]: "blur", plan_group["id"]: "blur"}
+
+
+def read_mirror(w):
+    return json.loads((w / "privacy" / "decisions.json").read_text())
+
+
+def test_undecided_flags_block_export_and_show_in_needs_you(tmp_path, monkeypatch):
+    _flag_mode(monkeypatch, tmp_path)
+    w = _with_flags(tmp_path)
+    m = build(w, with_states=False)
+    assert [i["kind"] for i in open_items(m)].count("flag") == 3
+    assert "3 × privacy flag" in summary(w, m)
+    with pytest.raises(SystemExit, match="3 privacy flags are undecided"):
+        export.run(w)
+    decisions.save(w, {"flags": {g["id"]: "keep" for g in privacy_groups.groups(w)}})
+    assert privacy_groups.undecided(w) == []
+    assert not any("privacy" in b for b in export.blockers(w))
+    assert open_items(build(w, with_states=False)) == []
+
+
+def test_the_page_model_has_groups_cuts_and_term_names_only_for_the_owner(tmp_path, monkeypatch):
+    terms = tmp_path / "terms.txt"
+    terms.write_text("AcmeCorp\n")
+    monkeypatch.setenv("STUDIO_PRIVATE_TERMS", str(terms))
+    w = _with_flags(
+        tmp_path,
+        _plan(cuts=[{"source_in": 30, "source_out": 40, "kind": "private", "why": "made-up reason"}]),
+    )
+    doc = json.loads((w / "privacy" / "flags.json").read_text())
+    doc["flags"].append(_flag("f6", "private term", "private term 1", "", 44, 46, [5, 5, 60, 20]))
+    write_json(w / "privacy" / "flags.json", doc)
+    m = build(w, with_states=False)
+    assert any(g["title"] == "Private term: “AcmeCorp”" for g in m["groups"])
+    assert "AcmeCorp" not in (w / "privacy" / "flags.json").read_text()  # never stored with the flags
+    assert m["cuts"] == [
+        {
+            "n": 0,
+            "source_in": 30.0,
+            "source_out": 40.0,
+            "seconds": 10.0,
+            "kind": "private",
+            "why": "made-up reason",
+            "prog": None,
+        }
+    ]
+    assert m["flag_group"]["f1"] == m["flag_group"]["f2"]
+
+
+# ----------------------------------------------------------------------------- comments
+
+
+def test_comments_move_new_picked_up_done_with_a_reply(tmp_path):
+    w = _work(tmp_path, {"edit": _plan()})
+    r = owner_requests.add(
+        w,
+        {
+            "text": "tighten this",
+            "item": "clip:c1",
+            "clip_t": 3.25,
+            "video_t": 63.2,
+            "reply": "forged",
+            "status": "done",
+            "dispatched_at": "x",
+        },
+    )
+    assert r["status"] == "new" and "reply" not in r and "dispatched_at" not in r and r["clip_t"] == 3.25
+    assert owner_requests.mark_picked_up(w, [r["id"]]) == 1
+    assert owner_requests.load(w)[0]["status"] == "picked_up"
+    assert owner_requests.mark_done(w, [r["id"]], "Cut 2 s from the start") == 1
+    done = owner_requests.load(w)[0]
+    assert done["status"] == "done" and done["reply"] == "Cut 2 s from the start" and done["done_at"]
+    old = owner_requests._clean_one({"text": "from before", "status": "handled"})
+    assert old["status"] == "picked_up"
+    assert owner_requests.remove(w, [r["id"]]) == 1 and owner_requests.load(w) == []
+
+
+def test_done_needs_a_reply_on_the_command_line(tmp_path, capsys):
+    w = _work(tmp_path, {"edit": _plan()})
+    r = owner_requests.add(w, {"text": "one"})
+    with pytest.raises(SystemExit, match="reply"):
+        cli.main(["review", str(w.path), "--done", r["id"]])
+    cli.main(["review", str(w.path), "--done", r["id"], "--reply", "did it"])
+    assert owner_requests.load(w)[0]["reply"] == "did it"
+    cli.main(["review", str(w.path), "--remove", r["id"]])
+    assert owner_requests.load(w) == []
+
+
+def test_the_comment_command_runs_once_per_comment_with_ids_in_its_environment(tmp_path, monkeypatch):
+    out = tmp_path / "hook-out.txt"
+    script = tmp_path / "hook.sh"
+    script.write_text(
+        f'#!/bin/sh\necho "$STUDIO_WORKDIR|$STUDIO_REQUEST_IDS|$STUDIO_REQUEST_COUNT" >> {out}\n'
+    )
+    script.chmod(0o755)
+    cfg = tmp_path / "cfg.toml"
+    cfg.write_text(f'review_on_comment = ["{script}"]\n')
+    monkeypatch.setenv("STUDIO_CONFIG", str(cfg))
+    w = _work(tmp_path, {"edit": _plan()})
+    assert comment_hook.dispatch(w) == []  # nothing new
+    a = owner_requests.add(w, {"text": "one"})
+    b = owner_requests.add(w, {"text": "two"})
+    assert comment_hook.dispatch(w) == [a["id"], b["id"]]
+    assert comment_hook.dispatch(w) == []  # handed over once
+    for _ in range(100):
+        if out.exists() and out.read_text():
+            break
+        time.sleep(0.05)
+    assert out.read_text().strip() == f"{w.path}|{a['id']} {b['id']}|2"
+    assert stat.S_IMODE(os.stat(w / "review" / "hook.log").st_mode) == 0o600
+
+
+def test_a_failing_command_hands_the_comments_back(tmp_path, monkeypatch):
+    cfg = tmp_path / "cfg.toml"
+    cfg.write_text('review_on_comment = ["/bin/sh", "-c", "exit 3"]\n')
+    monkeypatch.setenv("STUDIO_CONFIG", str(cfg))
+    w = _work(tmp_path, {"edit": _plan()})
+    a = owner_requests.add(w, {"text": "one"})
+    assert comment_hook.dispatch(w) == [a["id"]]
+    for _ in range(100):
+        if owner_requests.undispatched(w):
+            break
+        time.sleep(0.05)
+    assert [r["id"] for r in owner_requests.undispatched(w)] == [a["id"]]
+    assert "exited with 3" in (w / "review" / "hook.log").read_text()
+
+
+def test_without_a_command_nothing_runs(tmp_path):
+    w = _work(tmp_path, {"edit": _plan()})
+    owner_requests.add(w, {"text": "one"})
+    assert comment_hook.command() is None and comment_hook.dispatch(w) == []
+    assert owner_requests.undispatched(w)  # still waiting for a command
+
+
+@pytest.mark.parametrize(
+    "text,err",
+    [
+        ('privacy_mode = "sometimes"', "privacy_mode"),
+        ("review_port = 80", "review_port"),
+        ("review_on_comment = []", "review_on_comment"),
+        ('review_idle_hours = "x"', "review_idle_hours"),
+    ],
+)
+def test_new_settings_are_checked(tmp_path, monkeypatch, text, err):
+    cfg = tmp_path / "cfg.toml"
+    cfg.write_text(text + "\n")
+    monkeypatch.setenv("STUDIO_CONFIG", str(cfg))
+    with pytest.raises(SystemExit, match=err):
+        config.user_settings()
+    assert config.user_settings_quiet() == config.UserSettings()  # the server never breaks on it
+
+
+def test_the_page_token_is_kept_owner_only(tmp_path):
+    w = _work(tmp_path, {"edit": _plan()})
+    t = review.page_token(w)
+    assert review.page_token(w) == t
+    assert stat.S_IMODE(os.stat(w / "review" / "token").st_mode) == 0o600
+    (w / "review" / "token").write_text("bad token!\n")
+    assert review.page_token(w) != t
+
+
+def test_server_comments_status_and_take_back(server, monkeypatch, tmp_path):  # noqa: F811
+    w, port, token = server
+    jar = f"studio_review_{port}={token}"
+    origin = {"Cookie": jar, "Origin": f"http://127.0.0.1:{port}"}
+
+    def post(path, obj):
+        body = json.dumps(obj).encode()
+        return _req(port, "POST", path, headers={**origin, "content-length": str(len(body))}, body=body)
+
+    v0 = json.loads(_req(port, "GET", f"/api/version?token={token}")[2])["reqs"]
+    status, _, body = post("/api/request", {"text": "louder here", "item": "video", "video_t": 12})
+    assert status == 200
+    rid = json.loads(body)["request"]["id"]
+    v1 = json.loads(_req(port, "GET", f"/api/version?token={token}")[2])["reqs"]
+    assert v1 != v0
+    reqs = json.loads(_req(port, "GET", f"/api/requests?token={token}")[2])["requests"]
+    assert [r["id"] for r in reqs] == [rid]
+    owner_requests.mark_picked_up(w, [rid])
+    assert post("/api/request/remove", {"id": rid})[0] == 400  # picked up: can't take it back
+    r2 = json.loads(post("/api/request", {"text": "oops"})[2])["request"]["id"]
+    assert post("/api/request/remove", {"id": r2})[0] == 200
+    assert [r["id"] for r in owner_requests.load(w)] == [rid]

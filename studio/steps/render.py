@@ -86,6 +86,13 @@ def _settings(w: Work) -> dict:
         "mascot": shown == "mascot",
         "file": out.get("file", "video.mp4"),
     }
+    # Grouped privacy decisions, agent flags or flag mode: the exact blur boxes are the
+    # fingerprint (only then, so other work folders keep theirs).
+    from .. import privacy_groups
+
+    if privacy_groups.uses_groups(w):
+        st["privacy_mode"] = privacy_groups.mode(w)
+        st["blurs"] = privacy_boxes(w, st) if (w / "privacy" / "flags.json").exists() else None
     # Set only when the camera shows, so renders without a bubble keep their fingerprint. A
     # recording with a camera and no mascot (or a partial one) does re-render, now with it.
     if shown == "camera" or camera_beside_mascot(w):
@@ -286,7 +293,12 @@ def _mask(w: Work, side: int, radius: int, height: int | None = None) -> Path:
 
 def privacy_boxes(w: Work, st: dict) -> list[dict]:
     """The blur boxes (screen pixels, with the source spans each is on) the owner's choices call for."""
+    from .. import privacy_groups
+
     flags_path = w / "privacy" / "flags.json"
+    if flags_path.exists() and privacy_groups.uses_groups(w):
+        flags, regions = privacy_groups.blur_targets(w, st["pending"])
+        return blur_boxes(flags, regions, tuple(w.source["screen_size"]))
     if flags_path.exists():
         doc = read_json(flags_path)
         decisions = read_json(w / "privacy" / "decisions.json", {"version": 1, "flags": {}})

@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 import os
 import shutil
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -99,12 +100,19 @@ def user_config_file() -> Path:
 
 # Who sits in the bubble when a plan doesn't say: the speaker's own camera, a mascot, or nobody.
 PRESENTERS = ("camera", "mascot", "none")
+# What the privacy scan's findings do by default: "blur" them (red ones at once, amber ones until
+# the owner leaves them), or only "flag" them, so nothing is blurred until the owner says "blur".
+PRIVACY_MODES = ("blur", "flag")
 
 
 @dataclass(frozen=True)
 class UserSettings:
     default_presenter: str | None = None  # None: no preference (a plan or flag decides)
     default_mascot: str | None = None  # the mascot `default_presenter = "mascot"` uses
+    privacy_mode: str | None = None  # None: "blur" (or what the plan says)
+    review_port: int | None = None  # the review page's fixed port (None: any free port)
+    review_on_comment: tuple[str, ...] | None = None  # a command run when new comments are saved
+    review_idle_hours: float | None = None  # hours a review server waits with no page open (0: forever)
 
 
 def user_settings() -> UserSettings:
@@ -129,7 +137,44 @@ def user_settings() -> UserSettings:
         raise SystemExit(f"{path}: default_mascot must be a mascot's folder name")
     if presenter == "mascot" and not mascot:
         raise SystemExit(f'{path}: default_presenter = "mascot" needs default_mascot = "<name>"')
-    return UserSettings(default_presenter=presenter, default_mascot=mascot)
+    mode = doc.get("privacy_mode")
+    if mode is not None and mode not in PRIVACY_MODES:
+        raise SystemExit(f"{path}: privacy_mode must be one of {', '.join(PRIVACY_MODES)}, not {mode!r}")
+    port = doc.get("review_port")
+    if port is not None and (
+        not isinstance(port, int) or isinstance(port, bool) or not 1024 <= port <= 65535
+    ):
+        raise SystemExit(f"{path}: review_port must be a port number from 1024 to 65535")
+    hook = doc.get("review_on_comment")
+    if hook is not None:
+        if isinstance(hook, str):
+            hook = [hook]
+        if not (isinstance(hook, list) and hook and all(isinstance(x, str) and x for x in hook)):
+            raise SystemExit(f"{path}: review_on_comment must be a command: a list of strings")
+        hook = tuple(hook)
+    idle = doc.get("review_idle_hours")
+    if idle is not None and (
+        not isinstance(idle, (int, float)) or isinstance(idle, bool) or not 0 <= idle <= 24 * 365
+    ):
+        raise SystemExit(f"{path}: review_idle_hours must be a number of hours (0 keeps it running)")
+    return UserSettings(
+        review_idle_hours=float(idle) if idle is not None else None,
+        default_presenter=presenter,
+        default_mascot=mascot,
+        privacy_mode=mode,
+        review_port=port,
+        review_on_comment=hook,
+    )
+
+
+def user_settings_quiet() -> UserSettings:
+    """user_settings, but a broken config reads as no preferences (for things that must never fail,
+    like the review server and a finished make), with a note."""
+    try:
+        return user_settings()
+    except SystemExit as e:
+        print(f"[studio] {e}", file=sys.stderr)
+        return UserSettings()
 
 
 # Memory kept free for the owner's own apps, in GB. A heavy step waits until it can start

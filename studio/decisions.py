@@ -8,7 +8,8 @@
       "checks": {"<check id>": "ok" | "fix" | "blurred"},
       "notes": {"<check id>": "what the owner wants changed"},
       "blurs": [{"check": "<id>", "t0": 360, "t1": 455, "x": 0, "y": 0, "w": 400, "h": 300}],
-      "privacy": {"<flag id>": "blur" | "keep"},
+      "privacy": {"<flag id>": "blur" | "keep"},       # one sighting (the old per-flag choice)
+      "flags": {"<group id>": "blur" | "keep"},         # one privacy decision (studio.privacy_groups)
       "updated_at": "2026-01-01T12:00:00+0000"
     }
 
@@ -83,6 +84,7 @@ def clean(raw: object) -> dict:
     states("clips", CLIP_STATES, CLIP_NAME)
     states("checks", CHECK_STATES)
     states("privacy", PRIVACY_STATES)
+    states("flags", PRIVACY_STATES)
     notes = d.get("notes")
     if isinstance(notes, dict):
         kept_notes = {
@@ -139,10 +141,13 @@ def sync_privacy(w: Work, doc: dict | None = None) -> None:
     """Mirror the privacy choices to privacy/decisions.json, which the render reads."""
     doc = load(w) if doc is None else doc
     flags = doc.get("privacy") or {}
+    groups = doc.get("flags") or {}
     mirror = w / "privacy" / "decisions.json"
-    if not flags and not mirror.exists():
+    if not flags and not groups and not mirror.exists():
         return  # nothing decided: leave old work folders' render fingerprint alone
     want = {"version": 1, "flags": flags}
+    if groups:
+        want["groups"] = groups
     if read_json(mirror, {}) != want:
         write_json(mirror, want)
 

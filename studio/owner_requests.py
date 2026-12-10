@@ -1,14 +1,21 @@
-"""What the owner asks for while reviewing ("Tell Claude what to change"): review/requests.json.
+"""The owner's comments while reviewing ("Tell Claude what to change"): review/requests.json.
 
     {"version": 1, "requests": [
       {"id": "a1b2c3d4", "at": "2026-01-01T12:00:00+0000", "text": "At 4:45: cut the joke",
-       "item": "check:c1a2b3c4d5e", "label": "Listen: is the number right?", "video_t": 285.6,
-       "status": "new"}
+       "item": "clip:c1-hook", "label": "Clip c1-hook", "video_t": 285.6, "clip_t": 3.2,
+       "status": "new" | "picked_up" | "done", "reply": "Cut it; the clip is 2 s shorter",
+       "picked_at": "...", "done_at": "...", "dispatched_at": "..."}
     ]}
 
-The review page adds them; `studio review <workdir> --summary` lists the new ones for the agent,
-and `studio review <workdir> --handled <id>...` marks the ones the agent picked up as handled.
-Nothing here sends anything anywhere: the file is the hand-off.
+A comment is about something (item): the video at a moment ("video", with video_t), a clip
+("clip:<name>", with clip_t into the clip), a thumbnail ("thumb:<file>"), a title ("title:<n>"),
+a chapter ("chapter:<n>"), the description, a post, a privacy decision ("flag:<id>"), an editorial
+cut ("cut:<n>"), or a card on the page. Its status goes new -> picked_up (an agent is on it) ->
+done (with a reply saying what changed). The review page adds comments; `studio review <workdir>
+--summary` lists the new ones, `--picked-up` and `--done ID --reply TEXT` move them on. The review
+server can run the owner's own command when new comments are saved (review_on_comment in the
+studio config; dispatched_at records it), so they reach an agent without anyone relaying them.
+Nothing here sends anything anywhere by itself: the file is the hand-off.
 """
 
 from __future__ import annotations
@@ -29,6 +36,8 @@ except ImportError:  # not on Windows: one process at a time is all it gets ther
 from .workdir import Work, read_json, write_json
 
 MAX_TEXT = 4000
+MAX_REPLY = 2000
+STATES = ("new", "picked_up", "done")
 MAX_KEEP = 1000
 _lock = threading.Lock()
 
@@ -47,11 +56,21 @@ def _clean_one(r: object) -> dict | None:
         "item": str(r.get("item") or "")[:200],
         "label": str(r.get("label") or "")[:300],
         "video_t": None,
-        "status": "handled" if r.get("status") == "handled" else "new",
+        "status": "picked_up"
+        if r.get("status") == "handled"
+        else r.get("status")
+        if r.get("status") in STATES
+        else "new",
     }
-    t = r.get("video_t")
-    if isinstance(t, (int, float)) and not isinstance(t, bool) and math.isfinite(t) and t >= 0:
-        out["video_t"] = round(float(t), 2)
+    for k in ("video_t", "clip_t"):
+        t = r.get(k)
+        if isinstance(t, (int, float)) and not isinstance(t, bool) and math.isfinite(t) and 0 <= t < 1e7:
+            out[k] = round(float(t), 2)
+    if isinstance(r.get("reply"), str) and r["reply"].strip():
+        out["reply"] = r["reply"].strip()[:MAX_REPLY]
+    for k in ("picked_at", "done_at", "dispatched_at"):
+        if isinstance(r.get(k), str) and r[k]:
+            out[k] = r[k][:40]
     return out
 
 
@@ -99,20 +118,29 @@ def _load_for_write(w: Work) -> list[dict]:
 
 
 def _save(w: Work, items: list[dict]) -> None:
-    if len(items) > MAX_KEEP:  # drop the oldest handled ones first
-        handled = [i for i, r in enumerate(items) if r["status"] == "handled"]
+    if len(items) > MAX_KEEP:  # drop the oldest finished ones first
+        handled = [i for i, r in enumerate(items) if r["status"] == "done"]
         drop = set(handled[: len(items) - MAX_KEEP])
         items = [r for i, r in enumerate(items) if i not in drop][-MAX_KEEP:]
     write_json(path(w), {"version": 1, "requests": items})
 
 
+def _now() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S%z")
+
+
 def add(w: Work, raw: object) -> dict | None:
     """Save one request from the page. Returns it, or None if it has no text."""
-    r = _clean_one({**(raw if isinstance(raw, dict) else {}), "status": "new"})
+    raw = {
+        k: v
+        for k, v in (raw if isinstance(raw, dict) else {}).items()
+        if k not in ("reply", "picked_at", "done_at", "dispatched_at")
+    }
+    r = _clean_one({**raw, "status": "new"})
     if not r:
         return None
     r["id"] = secrets.token_hex(4)
-    r["at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+    r["at"] = _now()
     with _writing(w):
         items = _load_for_write(w)
         items.append(r)
@@ -124,16 +152,80 @@ def open_requests(w: Work) -> list[dict]:
     return [r for r in load(w) if r["status"] == "new"]
 
 
-def mark_handled(w: Work, ids: list[str] | None = None) -> int:
-    """Mark these requests handled (every new one when ids is None). Returns how many changed."""
+def _update(w: Work, ids: list[str] | None, fn) -> int:
     want = None if ids is None else set(ids)
     with _writing(w):
         items = _load_for_write(w)
         n = 0
         for r in items:
-            if r["status"] == "new" and (want is None or r["id"] in want):
-                r["status"] = "handled"
+            if (want is None or r["id"] in want) and fn(r):
                 n += 1
         if n:
             _save(w, items)
+    return n
+
+
+def mark_handled(w: Work, ids: list[str] | None = None) -> int:
+    """Mark these requests picked up (every new one when ids is None). Returns how many changed."""
+
+    def pick(r: dict) -> bool:
+        if r["status"] != "new":
+            return False
+        r["status"], r["picked_at"] = "picked_up", _now()
+        return True
+
+    return _update(w, ids, pick)
+
+
+mark_picked_up = mark_handled
+
+
+def mark_done(w: Work, ids: list[str], reply: str) -> int:
+    """Mark these requests done, with what changed. Returns how many changed."""
+    reply = (reply or "").strip()[:MAX_REPLY]
+
+    def finish(r: dict) -> bool:
+        r["status"], r["done_at"] = "done", _now()
+        if reply:
+            r["reply"] = reply
+        r.setdefault("picked_at", r["done_at"])
+        return True
+
+    return _update(w, ids, finish)
+
+
+def mark_dispatched(w: Work, ids: list[str]) -> int:
+    """Note that the owner's comment command was run for these (so it runs once per comment)."""
+
+    def note(r: dict) -> bool:
+        if r.get("dispatched_at"):
+            return False
+        r["dispatched_at"] = _now()
+        return True
+
+    return _update(w, ids, note)
+
+
+def clear_dispatched(w: Work, ids: list[str]) -> int:
+    """Hand these back (the command for them failed), so they are dispatched again."""
+
+    def clear(r: dict) -> bool:
+        return r.pop("dispatched_at", None) is not None
+
+    return _update(w, ids, clear)
+
+
+def undispatched(w: Work) -> list[dict]:
+    return [r for r in load(w) if r["status"] == "new" and not r.get("dispatched_at")]
+
+
+def remove(w: Work, ids: list[str]) -> int:
+    """Delete these requests (e.g. a test comment). Returns how many were removed."""
+    want = set(ids)
+    with _writing(w):
+        items = _load_for_write(w)
+        kept = [r for r in items if r["id"] not in want]
+        n = len(items) - len(kept)
+        if n:
+            _save(w, kept)
     return n

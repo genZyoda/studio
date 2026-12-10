@@ -188,7 +188,7 @@ def test_needs_you_counts_open_decisions(tmp_path):
         (w / "thumbs" / f).write_bytes(b"\xff\xd8fake")
     m = build(w, with_states=False)
     kinds = [i["kind"] for i in open_items(m)]
-    assert kinds == ["privacy-flags", "listen", "edit", "thumbnail"]
+    assert kinds == ["flag", "listen", "edit", "thumbnail"]
     assert "4 things need you" in summary(w, m)
     cid = m["checks"][0]["id"]
     decisions.save(
