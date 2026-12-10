@@ -1,6 +1,5 @@
 from studio.steps import render
 
-
 TL = {
     "duration": 30.0,
     "items": [

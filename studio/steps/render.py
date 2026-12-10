@@ -139,7 +139,7 @@ def _delogo_chain(boxes: list[dict], t0: float, t1: float) -> list[str]:
 def build_graph(w: Work, tl: dict, st: dict, boxes: list[dict], card_dir: Path) -> tuple[list[str], str, int]:
     """Returns (input args, filter graph, number of inputs before audio/mascot)."""
     src = w.source
-    height = st["height"]
+    width, height = st["width"], st["height"]
     inputs: list[str] = []
     chains: list[str] = []
     labels: list[str] = []
@@ -400,7 +400,7 @@ def _run(w: Work) -> None:
     if reason:
         print(f"[studio] render: note: {reason}", file=sys.stderr)
     inputs, graph, n_video = build_graph(w, tl, st, boxes, rdir)
-    height = st["height"]
+    width, height = st["width"], st["height"]
     audio_idx = n_video
     inputs += ["-i", str(w / "audio" / "program.wav")]
     vlast = "base"
