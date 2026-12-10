@@ -706,7 +706,7 @@ function gcard(g){const d=gdec(g);const el=h('div',{class:'gcard'+(d?' decided':
   else if(g.src!=null&&D.privacy&&D.privacy.screen_exists){const x=(g.sightings||[])[0];bd.append(h('div',{class:'times'},h('button',{class:'small',type:'button',onclick:()=>seekScreen(g.src+0.4,x?x.box:null)},'In the recording at '+fmt(g.src))))}
   bd.append(h('div',{class:'row'},h('button',{class:'blurb'+(d==='blur'?' on':''),type:'button',disabled:ro,onclick:()=>setGroup(g,d==='blur'?null:'blur')},d==='blur'?'✓ Blur it':'Blur it'),
     h('button',{class:'keepb'+(d==='keep'?' on':''),type:'button',disabled:ro,onclick:()=>setGroup(g,d==='keep'?null:'keep')},d==='keep'?'✓ Keep it visible':'Keep it visible'),d==='mixed'?h('span',{class:'muted',style:'font-size:12px'},'decided one by one'):''));
-  bd.append(tellBox({item:'flag:'+g.id,label:'Privacy: '+g.title,t:g.prog,light:true}));el.append(bd);return el}
+  bd.append(tellBox({item:'flag:'+g.id,label:'Privacy: '+(g.kind==='private term'?'a term from your private list':g.title),t:g.prog,light:true}));el.append(bd);return el}
 /* ------------------------------------------------------------------ editorial cuts */
 function renderCuts(){const s=$('cuts');s.textContent='';const cs=D.cuts||[];
   s.append(h('div',{class:'bh'},h('h2',{},'Cut from the video'),h('p',{},cs.length?cs.length+' parts of the recording left out on purpose, each with why. Bring any back and Claude puts it in the next render.':'')));

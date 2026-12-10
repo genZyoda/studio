@@ -138,7 +138,8 @@ def test_flag_mode_blurs_only_what_the_owner_marks(tmp_path, monkeypatch):
         },
     )
     flags, regions = privacy_groups.blur_targets(w)
-    assert {f["id"] for f in flags} == {"f1", "f3"}  # one sighting kept on its own
+    # A group set to blur covers every sighting, even one an older choice left visible.
+    assert {f["id"] for f in flags} == {"f1", "f2", "f3"}
     assert {(r["t0"], r["x"]) for r in regions} == {(5.0, 0), (8.0, 400)}  # the plan's box, the owner's box
     st = _settings(w)
     assert st["privacy_mode"] == "flag" and st["blurs"] == privacy_boxes(w, st)
@@ -230,7 +231,16 @@ def test_done_needs_a_reply_on_the_command_line(tmp_path, capsys):
     assert owner_requests.load(w) == []
 
 
+def test_a_sighting_blurred_on_its_own_stays_blurred_when_its_group_is_kept(tmp_path, monkeypatch):
+    _flag_mode(monkeypatch, tmp_path)
+    w = _with_flags(tmp_path)
+    url = next(g for g in privacy_groups.groups(w) if g["kind"] == "url")
+    decisions.save(w, {"flags": {url["id"]: "keep"}, "privacy": {"f2": "blur"}})
+    assert {f["id"] for f in privacy_groups.blur_targets(w)[0]} == {"f2"}
+
+
 def test_the_comment_command_runs_once_per_comment_with_ids_in_its_environment(tmp_path, monkeypatch):
+    monkeypatch.delenv("STUDIO_NO_COMMENT_HOOK", raising=False)
     out = tmp_path / "hook-out.txt"
     script = tmp_path / "hook.sh"
     script.write_text(
@@ -255,6 +265,7 @@ def test_the_comment_command_runs_once_per_comment_with_ids_in_its_environment(t
 
 
 def test_a_failing_command_hands_the_comments_back(tmp_path, monkeypatch):
+    monkeypatch.delenv("STUDIO_NO_COMMENT_HOOK", raising=False)
     cfg = tmp_path / "cfg.toml"
     cfg.write_text('review_on_comment = ["/bin/sh", "-c", "exit 3"]\n')
     monkeypatch.setenv("STUDIO_CONFIG", str(cfg))
@@ -305,7 +316,7 @@ def test_the_page_token_is_kept_owner_only(tmp_path):
 
 def test_server_comments_status_and_take_back(server, monkeypatch, tmp_path):  # noqa: F811
     w, port, token = server
-    jar = f"studio_review_{port}={token}"
+    jar = f"{review_cookie(token)}={token}"
     origin = {"Cookie": jar, "Origin": f"http://127.0.0.1:{port}"}
 
     def post(path, obj):
@@ -325,3 +336,40 @@ def test_server_comments_status_and_take_back(server, monkeypatch, tmp_path):  #
     r2 = json.loads(post("/api/request", {"text": "oops"})[2])["request"]["id"]
     assert post("/api/request/remove", {"id": r2})[0] == 200
     assert [r["id"] for r in owner_requests.load(w)] == [rid]
+
+
+def review_cookie(token):
+    import hashlib
+
+    return "studio_review_" + hashlib.sha256(token.encode()).hexdigest()[:12]
+
+
+def test_an_old_tab_for_another_video_is_refused(server):  # noqa: F811
+    w, port, token = server
+    # The browser holds this folder's cookie, but the tab is another video's, with its own token.
+    hdr = {"Cookie": f"{review_cookie(token)}={token}", "Origin": f"http://127.0.0.1:{port}"}
+    body = json.dumps({"text": "for the other video"}).encode()
+    status = _req(
+        port,
+        "POST",
+        "/api/request?token=other-video",
+        headers={**hdr, "content-length": str(len(body))},
+        body=body,
+    )[0]
+    assert status == 403 and owner_requests.load(w) == []
+    assert _req(port, "GET", "/api/state", headers=hdr)[0] == 200  # the cookie alone still works
+
+
+def test_take_back_leaves_a_comment_an_agent_picked_up(tmp_path):
+    w = _work(tmp_path, {"edit": _plan()})
+    r = owner_requests.add(w, {"text": "one"})
+    owner_requests.mark_picked_up(w, [r["id"]])
+    assert owner_requests.remove(w, [r["id"]], only_new=True) == 0
+    assert owner_requests.remove(w, [r["id"]]) == 1  # the agent's own --remove still works
+
+
+def test_a_private_term_never_goes_into_a_comment_label():
+    from pathlib import Path
+
+    page = (Path(review.__file__).parent / "review_page.html").read_text()
+    assert "'Privacy: '+g.title" not in page and "a term from your private list" in page

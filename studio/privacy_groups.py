@@ -357,7 +357,10 @@ def blur_targets(w: Work, pending: str = "blur") -> tuple[list[dict], list[dict]
     for f in flags:
         key = scan_key(f)
         g = joined.get(key) or joined.get(gid(key)) or gid(key)
-        d = per_flag.get(f["id"]) or chosen.get(g)
+        # An explicit blur, on the group or on this one sighting, always wins: the group's card
+        # promises every sighting is covered, and an old per-sighting "keep" must not undo that.
+        mine = (chosen.get(g), per_flag.get(f["id"]))
+        d = "blur" if "blur" in mine else ("keep" if "keep" in mine else None)
         if d not in ("blur", "keep"):
             d = "keep" if m == "flag" else ("blur" if f.get("severity") == AUTO else pending)
         if d == "blur":

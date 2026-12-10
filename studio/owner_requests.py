@@ -219,12 +219,14 @@ def undispatched(w: Work) -> list[dict]:
     return [r for r in load(w) if r["status"] == "new" and not r.get("dispatched_at")]
 
 
-def remove(w: Work, ids: list[str]) -> int:
-    """Delete these requests (e.g. a test comment). Returns how many were removed."""
+def remove(w: Work, ids: list[str], only_new: bool = False) -> int:
+    """Delete these requests (e.g. a test comment). Returns how many were removed.
+
+    only_new: leave any an agent already picked up (checked under the write lock)."""
     want = set(ids)
     with _writing(w):
         items = _load_for_write(w)
-        kept = [r for r in items if r["id"] not in want]
+        kept = [r for r in items if r["id"] not in want or (only_new and r["status"] != "new")]
         n = len(items) - len(kept)
         if n:
             _save(w, kept)

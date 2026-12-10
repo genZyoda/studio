@@ -15,6 +15,7 @@ messages POST to /api/request (review/requests.json), and `studio review --stop`
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -80,6 +81,7 @@ def serve(
 ) -> None:
     """Serve until Ctrl-C, `studio review --stop`, or idle_s seconds with no request at all."""
     token = page_token(w)
+    cookie_name = "studio_review_" + hashlib.sha256(token.encode()).hexdigest()[:12]
     hook = comment_hook.Dispatcher(w)
     priv = (w / "privacy").resolve()
     screen = Path(w.source["screen"])
@@ -135,13 +137,15 @@ def serve(
                 jar.load(self.headers.get("cookie", ""))
             except CookieError:
                 return ""
-            name = f"studio_review_{self._port()}"  # cookies ignore ports
+            name = cookie_name  # cookies ignore ports, and one port serves many work folders over time
             return jar[name].value if name in jar else ""
 
         def _ok_token(self) -> bool:
-            return any(
-                secrets.compare_digest(t, token) for t in (self._query_token(), self._cookie_token()) if t
-            )
+            # A token in the URL must be this folder's own: an old tab for another video carries
+            # its own token, and must not ride on this folder's cookie.
+            q = self._query_token()
+            t = q or self._cookie_token()
+            return bool(t) and secrets.compare_digest(t, token)
 
         def _allowed(self) -> bool:
             if self._ok_host() and self._ok_token():
@@ -226,11 +230,8 @@ def serve(
                 return self._json({"ok": True, "request": saved, "requests": owner_requests.load(w)})
             if path == "/api/request/remove":  # take back a comment nobody picked up yet
                 rid = body.get("id")
-                if not isinstance(rid, str) or not any(
-                    r["id"] == rid and r["status"] == "new" for r in owner_requests.load(w)
-                ):
+                if not isinstance(rid, str) or not owner_requests.remove(w, [rid], only_new=True):
                     return self.send_error(HTTPStatus.BAD_REQUEST)
-                owner_requests.remove(w, [rid])
                 return self._json({"ok": True, "requests": owner_requests.load(w)})
             if path == "/api/decisions":  # privacy choices only (the standalone report)
                 flags = body.get("flags")
@@ -264,9 +265,7 @@ def serve(
             stills.attach(w, m, make=True)
             data = page_html(m, nonce=nonce).encode()
             self.send_response(HTTPStatus.OK)
-            self.send_header(
-                "set-cookie", f"studio_review_{self._port()}={token}; Path=/; HttpOnly; SameSite=Strict"
-            )
+            self.send_header("set-cookie", f"{cookie_name}={token}; Path=/; HttpOnly; SameSite=Strict")
             self.send_header("content-security-policy", csp(nonce))
             self._common("text/html; charset=utf-8", len(data))
             self.end_headers()
@@ -311,9 +310,7 @@ def serve(
             else:
                 self.send_response(HTTPStatus.OK)
             if set_cookie:
-                self.send_header(
-                    "set-cookie", f"studio_review_{self._port()}={token}; Path=/; HttpOnly; SameSite=Strict"
-                )
+                self.send_header("set-cookie", f"{cookie_name}={token}; Path=/; HttpOnly; SameSite=Strict")
             length = end - start + 1
             self._common(ctype, length)
             self.send_header("accept-ranges", "bytes")

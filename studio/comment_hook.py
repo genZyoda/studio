@@ -44,16 +44,27 @@ def command() -> tuple[str, ...] | None:
     return config.user_settings_quiet().review_on_comment
 
 
+_DISPATCHING = threading.Lock()  # two timers firing at once must not hand the same comments over twice
+
+
 def _log(w: Work, line: str) -> None:
     p = w / "review" / "hook.log"
-    p.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-    with os.fdopen(fd, "a") as fh:
-        fh.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {line}\n")
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        with os.fdopen(fd, "a") as fh:
+            fh.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {line}\n")
+    except OSError:
+        pass  # a log we can't write never stops a comment from being handed over
 
 
 def dispatch(w: Work) -> list[str]:
     """Run the owner's command for the comments not handed over yet. Returns their ids."""
+    with _DISPATCHING:
+        return _dispatch(w)
+
+
+def _dispatch(w: Work) -> list[str]:
     cmd = command()
     if not cmd:
         return []
@@ -91,7 +102,8 @@ def dispatch(w: Work) -> list[str]:
         try:
             code = proc.wait(timeout=WAIT_S)
         except subprocess.TimeoutExpired:
-            return  # still running: it started, which is all that's asked of it
+            proc.wait()  # still running: it started, which is all that's asked; reap it when it ends
+            return
         if code != 0:
             owner_requests.clear_dispatched(w, ids)
             _log(w, f"the comment command exited with {code}; those comments will be handed over again")
