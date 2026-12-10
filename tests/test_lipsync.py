@@ -15,7 +15,7 @@ from studio.steps import mascot as mascot_step
 from studio.steps.prep import describe_files, init_work
 from studio.workdir import Work, read_json, write_json
 
-from .conftest import FFMPEG, fake_words
+from .conftest import FFMPEG, fake_words, posix_only
 
 # ----------------------------------------------------------------------------- pure rules
 
@@ -302,6 +302,7 @@ def _colour_at(frame: bytes) -> str:
     return min(best, key=lambda k: sum((x - y) ** 2 for x, y in zip(best[k], (r, g, b), strict=True)))
 
 
+@posix_only
 def test_lipsync_track_end_to_end(recording, studio_root, tmp_path, monkeypatch):
     if not FFMPEG:
         pytest.skip("ffmpeg not available")
@@ -397,6 +398,7 @@ def test_lipsync_track_end_to_end(recording, studio_root, tmp_path, monkeypatch)
     assert len(seen) == info["frames"] and "blue" not in seen and {"red", "green"} <= set(seen)
 
 
+@posix_only
 def test_run_many_stops_the_others_when_one_fails(tmp_path):
     import os
     import time
@@ -465,6 +467,7 @@ def test_odd_mascot_size_is_refused(tmp_path, monkeypatch):
         mascot_step._settings(w)
 
 
+@posix_only
 def test_the_same_piece_twice_is_read_once(tmp_path, monkeypatch):
     """A hook reused later in the video: identical audio and words make one cue file, one read."""
     import math

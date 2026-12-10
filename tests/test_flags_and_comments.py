@@ -4,8 +4,6 @@
 from __future__ import annotations
 
 import json
-import os
-import stat
 import time
 
 import pytest
@@ -16,6 +14,7 @@ from studio.review_page import build, open_items, summary
 from studio.steps.render import _settings, privacy_boxes
 from studio.workdir import write_json
 
+from .conftest import assert_mode, posix_only
 from .test_review_page import _plan, _req, _work, server  # noqa: F401  (the server fixture)
 
 
@@ -239,6 +238,7 @@ def test_a_sighting_blurred_on_its_own_stays_blurred_when_its_group_is_kept(tmp_
     assert {f["id"] for f in privacy_groups.blur_targets(w)[0]} == {"f2"}
 
 
+@posix_only
 def test_the_comment_command_runs_once_per_comment_with_ids_in_its_environment(tmp_path, monkeypatch):
     monkeypatch.delenv("STUDIO_NO_COMMENT_HOOK", raising=False)
     out = tmp_path / "hook-out.txt"
@@ -261,7 +261,7 @@ def test_the_comment_command_runs_once_per_comment_with_ids_in_its_environment(t
             break
         time.sleep(0.05)
     assert out.read_text().strip() == f"{w.path}|{a['id']} {b['id']}|2"
-    assert stat.S_IMODE(os.stat(w / "review" / "hook.log").st_mode) == 0o600
+    assert_mode(w / "review" / "hook.log", 0o600)
 
 
 def test_a_failing_command_hands_the_comments_back(tmp_path, monkeypatch):
@@ -309,7 +309,7 @@ def test_the_page_token_is_kept_owner_only(tmp_path):
     w = _work(tmp_path, {"edit": _plan()})
     t = review.page_token(w)
     assert review.page_token(w) == t
-    assert stat.S_IMODE(os.stat(w / "review" / "token").st_mode) == 0o600
+    assert_mode(w / "review" / "token", 0o600)
     (w / "review" / "token").write_text("bad token!\n")
     assert review.page_token(w) != t
 

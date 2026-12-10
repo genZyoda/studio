@@ -13,7 +13,7 @@ import json
 import re
 from pathlib import Path
 
-from . import autoreview, history
+from . import autoreview, history, platforms
 from .workdir import Work, read_json
 
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._()&+,'-]{0,200}")
@@ -39,7 +39,7 @@ def _link(w: Work, d: Path) -> str | None:
         return "/"
     try:
         info = json.loads((d / "review" / "server.json").read_text())
-        if autoreview._pid_alive(int(info["pid"])):
+        if platforms.pid_alive(int(info["pid"])):
             return autoreview.url(info)
     except (OSError, ValueError, KeyError, TypeError):
         pass

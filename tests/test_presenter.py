@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -16,7 +15,7 @@ from studio.steps.clips import FACE_H, FACE_W, FACE_Y, SCREEN_H, SCREEN_Y, VH, V
 from studio.timeline import Tighten, build_timeline
 from studio.workdir import Work, read_json, write_json
 
-from .conftest import FFMPEG, fake_words
+from .conftest import FFMPEG, fake_words, has_h264
 
 CAMERA = UserSettings(default_presenter="camera")
 
@@ -217,14 +216,7 @@ def test_the_camera_crop_keeps_the_window_shape_and_the_middle():
     assert render.camera_crop(640, 480, 1600, 900) == (640, 360)  # wider than the camera
 
 
-def _has_videotoolbox() -> bool:
-    if not FFMPEG:
-        return False
-    out = subprocess.run([FFMPEG, "-hide_banner", "-encoders"], capture_output=True, text=True).stdout
-    return "h264_videotoolbox" in out
-
-
-@pytest.mark.skipif(sys.platform != "darwin" or not _has_videotoolbox(), reason="needs VideoToolbox")
+@pytest.mark.skipif(not has_h264(), reason="needs ffmpeg with an H.264 encoder")
 def test_a_vertical_camera_clip_renders_at_9x16(tmp_path, studio_root, monkeypatch):
     """A synthetic screen, camera and master; the 9:16 clip has the clip's length and its frames."""
     from studio.steps import clips

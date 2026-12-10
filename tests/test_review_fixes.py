@@ -25,6 +25,10 @@ from studio.subtitles import Cue, corrected
 from studio.timeline import Tighten, build_timeline
 from studio.workdir import Work, write_json
 
+from .conftest import FFMPEG, posix_only
+
+needs_pgrep = pytest.mark.skipif(not shutil.which("pgrep"), reason="pgrep (macOS, Linux)")
+
 
 def _hook_then_body():
     program = [
@@ -172,6 +176,7 @@ def test_review_server_needs_the_token_everywhere_and_its_own_host(review_server
     assert _get(port, "/media/screen", headers={"Cookie": "studio_review_1=wrong"})[0] == 403
 
 
+@needs_pgrep
 def test_tool_paths_under_the_studio_folder_still_count_as_heavy(monkeypatch):
     """A leftover render ffmpeg (its paths are under ~/Movies/studio) must block the next step."""
     from studio import heavy
@@ -204,6 +209,7 @@ def test_python_workers_count_as_heavy_whatever_the_python_build():
     assert not is_script_run("/usr/bin/python3 -m pytest tests/test_lp_worker_stuff.py", "lp_worker")  # fmt: skip
 
 
+@posix_only
 def test_kill_group_waits_for_the_whole_group(tmp_path):
     """/usr/bin/time exits at once on SIGTERM; the tool under it may take a while to stop."""
     from studio import heavy
@@ -231,8 +237,8 @@ def test_frame_numbers_that_restart_are_refused():
         frame_times(log)
 
 
-FF = shutil.which("ffmpeg") or "/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg"
-needs_ffmpeg = pytest.mark.skipif(not Path(FF).exists() and not shutil.which("ffmpeg"), reason="no ffmpeg")
+FF = FFMPEG or "ffmpeg"
+needs_ffmpeg = pytest.mark.skipif(not FFMPEG, reason="no ffmpeg")
 
 
 def _colors(path: Path) -> list[str]:
@@ -272,6 +278,7 @@ def test_a_cut_never_shows_screen_content_before_it_appeared(tmp_path, gop):
     assert c[:118] == ["r"] * 118 and c[-28:] == ["g"] * 28
 
 
+@posix_only
 def test_stopping_make_stops_the_running_step(studio_root, tmp_path, monkeypatch):
     """SIGTERM to `studio make` must stop the step process, not only /usr/bin/time."""
     marker = tmp_path / "step.pid"
@@ -303,6 +310,7 @@ steps.run_isolated(w, "kit")
         os.kill(child, 0)
 
 
+@needs_pgrep
 def test_auto_editor_counts_as_a_binary_or_a_script(monkeypatch):
     from studio import heavy
 
@@ -368,7 +376,6 @@ def _two_size_clip(tmp_path: Path) -> Path:
 
 
 @needs_ffmpeg
-@pytest.mark.skipif(sys.platform != "darwin", reason="render decodes with VideoToolbox")
 def test_render_keeps_every_frame_when_the_screen_size_changes(tmp_path):
     from studio.steps.render import build_graph
 

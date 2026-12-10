@@ -16,7 +16,7 @@ queue with one `wrangler d1 execute --file`. Offline, the queue simply waits for
 Ids are stable (video + the review page's item id), so a re-render or a re-sync upserts.
 
 `studio taste export` runs one query against the database and writes standard chat fine-tuning
-JSONL (`{"messages": [system, user, assistant]}`), owner-only, on this Mac.
+JSONL (`{"messages": [system, user, assistant]}`), owner-only, on this machine.
 
 The dataset holds the owner's words and what was on their screen: it never goes into a repository,
 a log line, a run summary or anywhere public.
@@ -25,7 +25,6 @@ a log line, a run summary or anywhere public.
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import hashlib
 import json
 import os
@@ -37,7 +36,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import config
+from . import config, platforms
 from .workdir import Work, read_json
 
 SCHEMA_VERSION = 1
@@ -126,10 +125,10 @@ def home() -> Path:
 def _locked():
     fd = os.open(home() / ".lock", os.O_WRONLY | os.O_CREAT, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        platforms.lock(fd)
         yield
     finally:
-        fcntl.flock(fd, fcntl.LOCK_UN)
+        platforms.unlock(fd)
         os.close(fd)
 
 
@@ -586,8 +585,8 @@ def sync_detached(w: Work) -> None:
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            start_new_session=True,
             close_fds=True,
+            **platforms.background(),
         )
 
 

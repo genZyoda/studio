@@ -205,7 +205,7 @@ def snapshot(w: Work, step: str, posters: bool = True, reason: str | None = None
     if make.get("status") != "running" or reason:
         make = {}  # a version made outside a make (studio step, or adopted) isn't that make's
     added = []
-    with _lock:
+    with _lock, _file_lock(w):  # one writer at a time, across processes (a make and a review server)
         doc = load(w)
         for vid, files, link in targets:
             files = [f for f in files if f.exists()]
@@ -250,6 +250,16 @@ def snapshot(w: Work, step: str, posters: bool = True, reason: str | None = None
     for a in added:
         event(w, "version", video=a["video"], v=a["v"])
     return added
+
+
+@contextmanager
+def _file_lock(w: Work) -> Iterator[None]:
+    from .platforms import locked
+
+    p = hdir(w) / ".lock"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with open(p, "a+b") as fh, locked(fh):
+        yield
 
 
 _adopting: set[str] = set()
@@ -420,17 +430,9 @@ def recording(w: Work, order: list[str], reason: str | None) -> Iterator[Make]:
 
 
 def _alive(pid: object) -> bool:
-    if not isinstance(pid, int) or pid <= 0:
-        return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OSError:
-        return False
-    return True
+    from .platforms import pid_alive
+
+    return isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 and pid_alive(pid)
 
 
 def live_state(w: Work) -> dict:

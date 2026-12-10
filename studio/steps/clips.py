@@ -15,7 +15,7 @@ import json
 import re
 import shutil
 
-from .. import heavy, media
+from .. import encoders, heavy, media
 from ..decisions import dropped_clips
 from ..subtitles import corrected, cues, to_ass
 from ..timeline import map_range, program_words, segments, words_from_whisper
@@ -115,6 +115,11 @@ def sub_timeline(tl: dict, a: float, b: float) -> dict:
     return {**tl, "duration": round(b - a, 6), "items": items}
 
 
+def _fmt() -> str:
+    """The last filters before encoding: yuv420p, then a GPU upload if the encoder needs one."""
+    return ",".join(x for x in ("format=yuv420p", encoders.h264().upload_filter()) if x)
+
+
 def vertical_camera_cmd(w: Work, video, a: float, b: float, ass, work_dir) -> list[str]:
     """ffmpeg for a 9:16 clip laid out with the face above the screen.
 
@@ -140,11 +145,12 @@ def vertical_camera_cmd(w: Work, video, a: float, b: float, ass, work_dir) -> li
         f";[cam]format=yuva420p[cv];[{n + 1}:v]format=gray,scale={FACE_W}:{FACE_H}[ck]"
         ";[cv][ck]alphamerge=shortest=1[face]"
         f";[v1][face]overlay=x=(W-w)/2:y={FACE_Y}:shortest=0:eof_action=pass:enable='{on}'[v2]"
-        f";[v2]subtitles=filename='{media.esc_filter_path(ass)}',format=yuv420p[vout]"
+        f";[v2]subtitles=filename='{media.esc_filter_path(ass)}',{_fmt()}[vout]"
     )
     script = work_dir / "graph-9x16.txt"
     script.write_text(graph)
     return media.ff(
+        *encoders.h264().global_args(),
         *inputs,
         "-/filter_complex",
         str(script),
@@ -156,10 +162,7 @@ def vertical_camera_cmd(w: Work, video, a: float, b: float, ass, work_dir) -> li
         f"{dur:.3f}",
         "-r",
         str(FPS),
-        "-c:v",
-        "h264_videotoolbox",
-        "-b:v",
-        "8M",
+        *encoders.h264().args("8M"),
         "-c:a",
         media.aac_encoder(),
         "-b:a",
@@ -226,8 +229,10 @@ def _run(w: Work) -> None:
         ass_h.write_text(to_ass(cs, 1920, 1080, font_size=64, offset=a))
         out_h = cdir / f"{name}-16x9.mp4"
         subs_h = "null" if burned else f"subtitles=filename='{media.esc_filter_path(ass_h)}'"
+        subs_h = ",".join(x for x in (subs_h, encoders.h264().upload_filter()) if x)
         heavy.run(
             media.ff(
+                *encoders.h264().global_args(),
                 "-ss",
                 f"{a:.3f}",
                 "-t",
@@ -236,10 +241,7 @@ def _run(w: Work) -> None:
                 str(video),
                 "-vf",
                 subs_h,
-                "-c:v",
-                "h264_videotoolbox",
-                "-b:v",
-                "8M",
+                *encoders.h264().args("8M"),
                 "-c:a",
                 media.aac_encoder(),
                 "-b:a",
@@ -275,9 +277,11 @@ def _run(w: Work) -> None:
                 "split[bg][fg];[bg]scale=-2:1920,crop=1080:1920,boxblur=24:2,eq=brightness=-0.08[b];"
                 "[fg]scale=1080:-2[f];[b][f]overlay=0:(H-h)/2-120"
                 + ("" if burned else f",subtitles=filename='{media.esc_filter_path(ass_v)}'")
+                + ("," + encoders.h264().upload_filter() if encoders.h264().upload_filter() else "")
             )
             heavy.run(
                 media.ff(
+                    *encoders.h264().global_args(),
                     "-ss",
                     f"{a:.3f}",
                     "-t",
@@ -286,10 +290,7 @@ def _run(w: Work) -> None:
                     str(video),
                     "-filter_complex",
                     vf,
-                    "-c:v",
-                    "h264_videotoolbox",
-                    "-b:v",
-                    "8M",
+                    *encoders.h264().args("8M"),
                     "-c:a",
                     media.aac_encoder(),
                     "-b:a",

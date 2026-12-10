@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import re
 import subprocess
 import sys
@@ -11,6 +10,7 @@ import time
 from studio import auto_make
 from studio.workdir import write_json
 
+from .conftest import assert_mode
 from .test_review_page import _plan, _req, _work, server  # noqa: F401  (the server fixture)
 
 
@@ -40,7 +40,7 @@ def test_a_render_starts_after_the_owner_stops_deciding_and_only_when_out_of_dat
     assert _wait(lambda: out.exists())
     time.sleep(0.4)
     assert out.read_text() == "x"
-    assert os.stat(w / "review" / "make.log").st_mode & 0o777 == 0o600
+    assert_mode(w / "review" / "make.log", 0o600)
 
 
 def test_decisions_saved_during_a_render_start_one_more(tmp_path, monkeypatch):

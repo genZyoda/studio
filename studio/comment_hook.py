@@ -23,7 +23,7 @@ import subprocess
 import threading
 import time
 
-from . import config, owner_requests
+from . import config, owner_requests, platforms
 from .workdir import Work
 
 DEBOUNCE_S = 45.0
@@ -90,8 +90,8 @@ def _dispatch(w: Work) -> list[str]:
                 stderr=subprocess.STDOUT,
                 cwd=str(w.path),
                 env=env,
-                start_new_session=True,
                 close_fds=True,
+                **platforms.background(),
             )
     except OSError as e:
         _log(w, f"the comment command didn't start: {e}")

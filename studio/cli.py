@@ -96,6 +96,7 @@ def _use_runner(kind: str | None) -> None:
 
 def cmd_make(a) -> None:
     _use_runner(a.runner)
+    config.check_ffmpeg()  # a build without libass or drawtext fails here, with how to get one
     w = _work_for(a.target, a.name, a.mic, a.camera)
     _ensure_plan(w, a.plan, a.mascot, a.mascot_mode, a.no_mascot)
     order = steps.ORDER
@@ -456,7 +457,7 @@ def cmd_taste(a) -> None:
     """The owner's taste dataset (studio/taste.py): sync a work folder, flush, export, status."""
     if a.action == "export":
         out, n = taste.export(Path(a.out).expanduser() if a.out else None)
-        print(f"Wrote {n} examples to {out} (chat fine-tuning JSONL, owner-only; it stays on this Mac).")
+        print(f"Wrote {n} examples to {out} (chat fine-tuning JSONL, owner-only; it stays on this machine).")
         return
     if not taste.db_name():
         raise SystemExit(

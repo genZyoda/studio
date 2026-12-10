@@ -204,7 +204,7 @@ Storage and transfer are rounding errors. Card fees are the largest cost after c
 2. `modal token new`.
 3. `modal secret create studio-remote STUDIO_REMOTE_TOKEN=<random>`.
 4. `modal deploy studio/remote/modal_app.py`.
-5. Store the endpoint URL and token in the Keychain (`studio-remote-url`, `studio-remote-token`).
+5. Store the endpoint URL and token in the OS keychain (`studio-remote-url`, `studio-remote-token`: the macOS Keychain, or the Secret Service on Linux via `secret-tool store --label=... service <name>`), or set `STUDIO_REMOTE_URL` and `STUDIO_REMOTE_TOKEN`.
 6. Run `studio make --runner remote`.
 
 ## The remote runner (`--runner local|remote`)
@@ -225,7 +225,7 @@ DELETE /v1/jobs/{id}                  stops the job if it is running and deletes
                                       always called, also on failure
 ```
 
-- Auth is `Authorization: Bearer <token>`. The endpoint and token come from `STUDIO_REMOTE_URL` and `STUDIO_REMOTE_TOKEN`, or the Keychain, never from files in the repo. Plain `http://` is refused except to this machine.
+- Auth is `Authorization: Bearer <token>`. The endpoint and token come from `STUDIO_REMOTE_URL` and `STUDIO_REMOTE_TOKEN`, or the OS keychain (macOS Keychain, Linux Secret Service), never from files in the repo. Plain `http://` is refused except to this machine.
 - Files stream in 1 MB chunks and are checksummed both ways. Paths are relative, plain segments only, so neither side can write outside its job folder.
 - A failed, timed-out or interrupted run sends DELETE. The server removes the job and stops the work: it cancels the provider's call (Modal), and the step checks for the delete every few seconds and kills LivePortrait. Whatever the step writes after the delete is removed when it ends, however it ends.
 - On a shared volume (Modal) the worker sees the delete only once it can reload the volume, so on Modal the reliable parts are the cancelled call and the check when the step ends. The backstop everywhere is the sweep: any job older than a day is removed every hour (a timer in `serve()`, a schedule in the Modal app), by the creation time recorded in the job, for a client that never got to send DELETE.

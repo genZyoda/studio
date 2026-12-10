@@ -62,6 +62,6 @@ The file is written owner-only under `<studio root>/_taste/exports/` (or `--out`
 ## Privacy
 
 The dataset holds the owner's words and what was on their screen. It stays in their own account
-and on their Mac: never in a repository, a log line or anywhere public. Private terms appear only
+and on their machine: never in a repository, a log line or anywhere public. Private terms appear only
 by number ("a term from your private list"), never as the term. Copying it anywhere else is the
 owner's call.
