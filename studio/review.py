@@ -464,6 +464,7 @@ def serve(
         hook.poke()
     keep.poke()  # catch the dataset up with anything saved while no server ran
     renders.poke()  # decisions saved while no server ran (or by an agent) render too
+    history.adopt(w, background=True)  # a project made before history: what it holds now is v1
     url = f"http://127.0.0.1:{httpd.server_address[1]}/?token={token}"
     if register:
         autoreview.write_registry(w, httpd.server_address[1], token)

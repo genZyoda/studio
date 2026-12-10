@@ -117,4 +117,6 @@ def test_red_style_boxes_stay_apart_and_render_a_red_fill():
     assert sorted(b.get("style", "") for b in boxes) == ["", "red"]
     chain = _delogo_chain(boxes, 0.0, 10.0)
     assert sum(c.startswith("delogo=") for c in chain) == 2
-    assert [c for c in chain if c.startswith("drawbox=")] and all("0xd6283a" in c for c in chain if "drawbox" in c)
+    assert [c for c in chain if c.startswith("drawbox=")] and all(
+        "0xd6283a" in c for c in chain if "drawbox" in c
+    )
