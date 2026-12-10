@@ -41,6 +41,8 @@ from .workdir import Work, read_json
 
 MODES = config.PRIVACY_MODES
 RISKS = ("high", "medium", "low")
+# How a blurred region looks: plain (delogo) by default, or "red", a solid red fill on top.
+STYLES = ("red",)
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,80}")
 MAX_AGENT_FLAGS = 500
 MAX_REGIONS = 400
@@ -134,6 +136,8 @@ def normalize_agent_flag(f: object) -> dict | None:
     }
     if isinstance(f.get("by"), str) and f["by"].strip():
         out["by"] = f["by"].strip()[:40]
+    if f.get("style") in STYLES:
+        out["style"] = f["style"]
     return out
 
 
@@ -369,7 +373,7 @@ def blur_targets(w: Work, pending: str = "blur") -> tuple[list[dict], list[dict]
     for a in agents:
         d = chosen.get(a["id"])
         if d == "blur" or (d is None and m == "blur"):
-            regions += a["regions"]
+            regions += [r | {"style": a["style"]} for r in a["regions"]] if a.get("style") else a["regions"]
     plan_blurs = _plan_blurs(w, agents)
     if m == "blur":
         regions += plan_blurs
