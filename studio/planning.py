@@ -48,6 +48,25 @@ PLAN_SCHEMA: dict = {
             "type": "string",
             "description": "two or three sentences: what the video is and who it is for",
         },
+        "overlays": {
+            "type": "array",
+            "description": "on-screen extras: a short clip over the camera bubble and/or a line of text, from a source moment",
+            "items": {
+                "type": "object",
+                "required": ["source_time"],
+                "properties": {
+                    "source_time": {"type": "number"},
+                    "part": {"type": "string"},
+                    "duration": {"type": "number", "minimum": 0.3, "maximum": 30},
+                    "text": {"type": "string"},
+                    "position": {"enum": ["top", "center", "bottom"]},
+                    "video": {"type": "string", "description": "clip laid over the camera bubble (path)"},
+                    "crop": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4},
+                    "clip_in": {"type": "number", "minimum": 0},
+                    "why": {"type": "string"},
+                },
+            },
+        },
         "checks": {
             "type": "array",
             "description": (

@@ -98,6 +98,9 @@ def _settings(w: Work) -> dict:
     # recording with a camera and no mascot (or a partial one) does re-render, now with it.
     if shown == "camera" or camera_beside_mascot(w):
         st["camera"] = True
+    # Set only when the plan has overlays, so other work folders keep their fingerprint.
+    if w.plan.get("overlays"):
+        st["overlays"] = w.plan["overlays"]
     return st
 
 
@@ -136,7 +139,7 @@ def _delogo_chain(boxes: list[dict], t0: float, t1: float) -> list[str]:
 def build_graph(w: Work, tl: dict, st: dict, boxes: list[dict], card_dir: Path) -> tuple[list[str], str, int]:
     """Returns (input args, filter graph, number of inputs before audio/mascot)."""
     src = w.source
-    width, height = st["width"], st["height"]
+    height = st["height"]
     inputs: list[str] = []
     chains: list[str] = []
     labels: list[str] = []
@@ -294,6 +297,79 @@ def _mask(w: Work, side: int, radius: int, height: int | None = None) -> Path:
     return p
 
 
+def overlay_path(w: Work, p: str) -> Path:
+    """An overlay's media file: absolute, or relative to the work folder."""
+    q = Path(p).expanduser()
+    return q if q.is_absolute() else w / q
+
+
+def overlay_spans(tl: dict, ov: dict) -> tuple[float, float] | None:
+    """(start, end) in the finished video of an overlay placed at a source moment."""
+    from ..timeline import to_program
+
+    t0 = to_program(tl, float(ov["source_time"]), ov.get("part"))
+    if t0 is None:
+        return None
+    return t0, min(t0 + float(ov.get("duration", 3.0)), float(tl["duration"]))
+
+
+def overlay_chain(
+    w: Work,
+    tl: dict,
+    st: dict,
+    vlast: str,
+    nxt: int,
+    geom: tuple[int, int, int, int],
+    mask_args: list[str],
+    rdir: Path,
+) -> tuple[list[tuple[list[str], str]], str, int]:
+    """Plan `overlays`: a short clip laid over the camera bubble (`video`, `crop`, `clip_in`) and/or
+    a line of text on screen (`text`, `position` top/center/bottom), each for `duration` seconds
+    from `source_time`. Returns (inputs, graph piece) pairs, the last video label and the next input."""
+    x, y, side, radius = geom
+    height = st["height"]
+    out: list[tuple[list[str], str]] = []
+    fnt = media.font()
+    for n, ov in enumerate(st.get("overlays") or []):
+        span = overlay_spans(tl, ov)
+        if not span:
+            continue
+        t0, t1 = span
+        on = media.between([(t0, t1)])
+        if ov.get("video"):
+            v_idx, k_idx = nxt, nxt + 1
+            nxt += 2
+            crop = ov.get("crop")
+            crop_f = f"crop={crop[2]}:{crop[3]}:{crop[0]}:{crop[1]}," if crop else ""
+            clip_in = float(ov.get("clip_in", 0.0))
+            ins = ["-i", str(overlay_path(w, ov["video"])), *mask_args, str(_mask(w, side, radius))]
+            chain = (
+                f";[{v_idx}:v]trim=start={clip_in:.4f}:duration={t1 - t0:.4f},setpts=PTS-STARTPTS+{t0:.4f}/TB,"
+                f"fps={FPS},{crop_f}scale={side}:{side},format=yuva420p[ov{n}v]"
+                f";[{k_idx}:v]format=gray,scale={side}:{side}[ov{n}k]"
+                f";[ov{n}v][ov{n}k]alphamerge[ov{n}]"
+                f";[{vlast}][ov{n}]overlay=x={x}:y={y}:shortest=0:eof_action=pass:enable='{on}'[ov{n}o]"
+            )
+            vlast = f"ov{n}o"
+            out.append((ins, chain))
+        if ov.get("text"):
+            tf = rdir / f"overlay{n}.txt"
+            tf.write_text(ov["text"])
+            size = int(height * float(ov.get("size", 0.055)))
+            ypos = {"top": f"{int(height * 0.08)}", "center": "(h-th)/2"}.get(
+                ov.get("position", "bottom"), f"h-th-{int(height * 0.12)}"
+            )
+            chain = (
+                f";[{vlast}]drawtext=fontfile='{media.esc_filter_path(fnt)}':textfile='{media.esc_filter_path(tf)}':"
+                f"expansion=none:fontcolor={ov.get('color', 'white')}:fontsize={size}:"
+                f"box=1:boxcolor={ov.get('background', '0x0b1024@0.85')}:boxborderw={int(size * 0.45)}:"
+                f"x=(w-tw)/2:y={ypos}:enable='{on}'[ov{n}t]"
+            )
+            vlast = f"ov{n}t"
+            out.append(([], chain))
+    return out, vlast, nxt
+
+
 def privacy_boxes(w: Work, st: dict) -> list[dict]:
     """The blur boxes (screen pixels, with the source spans each is on) the owner's choices call for."""
     from .. import privacy_groups
@@ -324,7 +400,7 @@ def _run(w: Work) -> None:
     if reason:
         print(f"[studio] render: note: {reason}", file=sys.stderr)
     inputs, graph, n_video = build_graph(w, tl, st, boxes, rdir)
-    width, height = st["width"], st["height"]
+    height = st["height"]
     audio_idx = n_video
     inputs += ["-i", str(w / "audio" / "program.wav")]
     vlast = "base"
@@ -362,6 +438,11 @@ def _run(w: Work) -> None:
             f";[{vlast}][camb]overlay=x={x}:y={y}:shortest=0:eof_action=pass:enable='{media.between(on)}'[vk]"
         )
         vlast = "vk"
+    if st.get("overlays"):
+        extra, vlast, nxt = overlay_chain(w, tl, st, vlast, nxt, (x, y, side, radius), mask_args, rdir)
+        for ov_inputs, chain in extra:
+            inputs += ov_inputs
+            graph += chain
     if st["burn_captions"]:
         graph += f";[{vlast}]subtitles=filename='{media.esc_filter_path(w / 'captions' / 'program.ass')}'[vc]"
         vlast = "vc"
@@ -446,6 +527,9 @@ def _inputs(w: Work) -> list[Path]:
         ins.append(Path(w.source["camera"]))
     if st["burn_captions"]:
         ins.append(w / "captions" / "program.ass")
+    for ov in st.get("overlays") or []:
+        if ov.get("video"):
+            ins.append(overlay_path(w, ov["video"]))
     return ins
 
 

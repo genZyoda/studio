@@ -115,6 +115,23 @@ Without a plan, `studio make` writes a default one: the whole recording, tighten
 - **part** on clips, chapters and thumbnails picks which use of a moment you mean when the
   same source seconds appear in two parts.
 
+## overlays
+
+On-screen extras over the finished picture, each placed at a source moment for `duration`
+seconds (default 3): `video` lays a short clip over the camera bubble (`crop` = `[x, y, w, h]`
+of the clip to use, `clip_in` = where in the clip to start; a path relative to the work folder
+or absolute), and `text` draws one line on a dark box (`position` `top`, `center` or `bottom`).
+`part` picks which use of a moment you mean, as for clips.
+
+```json
+"overlays": [
+  {"source_time": 116.1, "part": "body", "duration": 4.6, "video": "overlays/avatar.mp4",
+   "crop": [1503, 663, 368, 368], "why": "what the avatar would have looked like"},
+  {"source_time": 119.6, "part": "body", "duration": 4.0, "text": "a larger lift than I hoped :(",
+   "position": "top"}
+]
+```
+
 ## checks
 
 Moments the owner should look at before posting. Each shows in the **Needs you** list at the top
