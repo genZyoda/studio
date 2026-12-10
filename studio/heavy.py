@@ -16,9 +16,9 @@ If 2 or 3 fails, the step waits and says why, then starts when the machine is re
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO
 
-from . import config
+from . import config, platforms
 
 GB = 1024**3
 
@@ -54,64 +54,33 @@ SCRIPTS = {"inference.py", "lp_worker", "lp_poses", "whisper_worker", "mlx_whisp
 
 
 def total_memory() -> int:
-    try:
-        out = subprocess.run(["sysctl", "-n", "hw.memsize"], capture_output=True, text=True)
-        return int(out.stdout.strip())
-    except (OSError, ValueError):
-        pass
-    meminfo = _meminfo()
-    return meminfo.get("MemTotal", 16 * GB)
-
-
-def _meminfo() -> dict[str, int]:
-    """Linux fallback (cloud runners): /proc/meminfo in bytes."""
-    out = {}
-    try:
-        for line in Path("/proc/meminfo").read_text().splitlines():
-            key, _, rest = line.partition(":")
-            parts = rest.split()
-            if parts and parts[0].isdigit():
-                out[key] = int(parts[0]) * 1024
-    except OSError:
-        pass
-    return out
+    return platforms.total_memory()
 
 
 def free_memory_percent() -> float | None:
-    """macOS's own estimate of free memory (what `memory_pressure` prints)."""
-    try:
-        out = subprocess.run(["memory_pressure"], capture_output=True, text=True, timeout=20).stdout
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    m = re.search(r"System-wide memory free percentage:\s*(\d+)%", out)
-    return float(m.group(1)) if m else None
+    """macOS's own estimate of free memory (what `memory_pressure` prints); elsewhere the
+    available share of total memory."""
+    return platforms.free_memory_percent()
 
 
 def available_bytes() -> int:
-    pct = free_memory_percent()
-    if pct is not None:
-        return int(total_memory() * pct / 100)
-    meminfo = _meminfo()
-    if "MemAvailable" in meminfo:
-        return meminfo["MemAvailable"]
-    try:  # macOS without memory_pressure: vm_stat free + inactive + speculative
-        out = subprocess.run(["vm_stat"], capture_output=True, text=True).stdout
-    except OSError:
-        return total_memory()
-    m = re.search(r"page size of (\d+)", out)
-    page = int(m.group(1)) if m else 4096
-    pages = 0
-    for key in ("Pages free", "Pages inactive", "Pages speculative"):
-        m = re.search(rf"{key}:\s+(\d+)", out)
-        if m:
-            pages += int(m.group(1))
-    return pages * page
+    return platforms.available_memory()
 
 
-def _own_family() -> set[int]:
+def _own_family(table: list[tuple[int, int, str, str]] | None = None) -> set[int]:
     """This process, its ancestors' chain up to `studio make`, and all its descendants."""
     pids = {os.getpid(), os.getppid()}
     frontier = [os.getpid()]
+    if table is not None:  # from a process table (no pgrep: Windows)
+        children: dict[int, list[int]] = {}
+        for pid, ppid, _name, _cmd in table:
+            children.setdefault(ppid, []).append(pid)
+        while frontier:
+            for pid in children.get(frontier.pop(), []):
+                if pid not in pids:
+                    pids.add(pid)
+                    frontier.append(pid)
+        return pids
     while frontier:
         out = subprocess.run(["pgrep", "-P", str(frontier.pop())], capture_output=True, text=True).stdout
         for tok in out.split():
@@ -127,6 +96,8 @@ def other_heavy_processes() -> list[str]:
     Tools are matched by executable name, Python workers by script name in a python command,
     so a shell or editor whose arguments merely mention "ffmpeg" doesn't count.
     """
+    if platforms.is_windows() or not shutil.which("pgrep"):  # Git for Windows ships a pgrep: not ours
+        return _other_heavy_from_table(platforms.processes() or [])
     mine = _own_family()
     found = []
     for pat in HEAVY_PATTERNS:
@@ -145,11 +116,28 @@ def other_heavy_processes() -> list[str]:
     return found
 
 
+def _other_heavy_from_table(table: list[tuple[int, int, str, str]]) -> list[str]:
+    """other_heavy_processes from a process table (psutil), where pgrep doesn't exist."""
+    mine = _own_family(table)
+    found = []
+    for pid, _ppid, name, cmd in table:
+        if pid in mine:
+            continue
+        for pat in HEAVY_PATTERNS:
+            exe = (name or "").lower().removesuffix(".exe")
+            if (pat in EXECUTABLES and exe == pat) or (pat in SCRIPTS and is_script_run(cmd, pat)):
+                found.append(f"{pid} {(cmd or name)[:150]}")
+                break
+    return found
+
+
 def is_script_run(cmd: str, script: str) -> bool:
     """Is `cmd` a Python (any build, e.g. .../Python.app/.../Python) running `script`?"""
     name = re.escape(script.removesuffix(".py"))
-    runs = re.search(rf"(^|[\s/]){name}(\.py)?(\s|$)", cmd)
-    return bool(runs) and bool(re.search(r"python[0-9.]*(\s|$)", cmd[: runs.start() + 1], re.I))
+    runs = re.search(rf"(^|[\s/\\]){name}(\.py)?([\s\"']|$)", cmd)
+    return bool(runs) and bool(
+        re.search(r"python[0-9.]*w?(\.exe)?([\s\"']|$)", cmd[: runs.start() + 1], re.I)
+    )
 
 
 @contextlib.contextmanager
@@ -161,16 +149,14 @@ def heavy_slot(step: str, need_gb: float, wait: bool = True, max_wait_s: float =
         started = time.monotonic()
         announced = False
         while True:
-            try:
-                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if platforms.lock(fh, blocking=False):
                 break
-            except BlockingIOError:
-                if not wait or time.monotonic() - started > max_wait_s:
-                    raise SystemExit(f"{step}: another heavy studio step holds {lock_path}") from None
-                if not announced:
-                    _say(f"{step}: waiting for another heavy studio step to finish")
-                    announced = True
-                time.sleep(10)
+            if not wait or time.monotonic() - started > max_wait_s:
+                raise SystemExit(f"{step}: another heavy studio step holds {lock_path}")
+            if not announced:
+                _say(f"{step}: waiting for another heavy studio step to finish")
+                announced = True
+            time.sleep(10)
         try:
             _wait_for_room(step, need_gb, wait, started, max_wait_s)
             fh.seek(0)
@@ -179,7 +165,7 @@ def heavy_slot(step: str, need_gb: float, wait: bool = True, max_wait_s: float =
             fh.flush()
             yield
         finally:
-            fcntl.flock(fh, fcntl.LOCK_UN)
+            platforms.unlock(fh)
 
 
 def _wait_for_room(step: str, need_gb: float, wait: bool, started: float, max_wait_s: float) -> None:
@@ -269,7 +255,7 @@ def run(
                 stdin=subprocess.PIPE if feed else subprocess.DEVNULL,
                 env=env,
                 cwd=cwd,
-                start_new_session=True,
+                **platforms.detached(),
             )
             try:
                 if feed and proc.stdin:
@@ -322,7 +308,7 @@ def run_many(
                     stderr=err,
                     stdout=err,
                     stdin=subprocess.DEVNULL,
-                    start_new_session=True,
+                    **platforms.detached(),
                 )
                 running[proc] = (i, cmd, log, time.monotonic(), err)
             done = [p for p in running if p.poll() is not None]
@@ -358,42 +344,24 @@ def time_prefix() -> list[str]:
 
 
 def kill_group(proc: subprocess.Popen, grace: float = 10) -> None:
-    """SIGTERM the process group, then SIGKILL whatever is left after `grace` seconds.
+    """Stop the tool's process group (SIGTERM, then SIGKILL whatever is left after `grace`
+    seconds; on Windows CTRL_BREAK, then taskkill /T /F).
 
     Waits for the whole group, not just its leader: /usr/bin/time exits at once on SIGTERM while
     the tool under it may still be shutting down.
     """
-    pgid = proc.pid
-    for sig, wait_s in ((signal.SIGTERM, grace), (signal.SIGKILL, 5)):
-        try:
-            os.killpg(pgid, sig)
-        except (ProcessLookupError, PermissionError):
-            break
-        deadline = time.monotonic() + wait_s
-        while time.monotonic() < deadline:
-            try:
-                proc.wait(timeout=0.2)
-            except subprocess.TimeoutExpired:
-                pass
-            try:
-                os.killpg(pgid, 0)
-            except (ProcessLookupError, PermissionError):
-                return
-            time.sleep(0.1)
-    try:
-        proc.wait(timeout=1)
-    except subprocess.TimeoutExpired:
-        pass
+    platforms.kill_tree(proc, grace)
 
 
 def exit_on_sigterm() -> None:
-    """Turn SIGTERM (and SIGHUP, SIGQUIT) into SystemExit, so `finally` blocks run and a tool's
-    group is stopped: tools run in their own session, so a closed terminal doesn't reach them."""
+    """Turn SIGTERM (and SIGHUP, SIGQUIT; SIGBREAK on Windows) into SystemExit, so `finally`
+    blocks run and a tool's group is stopped: tools run in their own session, so a closed
+    terminal doesn't reach them."""
 
     def handler(signum, frame):
         raise SystemExit(128 + signum)
 
-    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT):
+    for sig in platforms.exit_signals():
         signal.signal(sig, handler)
 
 

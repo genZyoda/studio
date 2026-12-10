@@ -23,7 +23,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import config
+from . import config, platforms
 from .workdir import Work
 
 IDLE_HOURS = 4.0
@@ -124,27 +124,14 @@ def _probe(info: dict) -> tuple[str, dict | None]:
 
 
 def _pid_alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OSError:
-        return False
-    return True
+    return platforms.pid_alive(pid)
 
 
 def _is_review_server(pid: int) -> bool:
     """The pid is alive and is a `studio review` process (not a stranger that got a dead server's pid)."""
     if not _pid_alive(pid):
         return False
-    try:
-        cmd = subprocess.run(
-            ["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, timeout=5
-        ).stdout
-    except (OSError, subprocess.TimeoutExpired):
-        return False
+    cmd = platforms.command_line(pid)
     return "studio" in cmd and " review " in f" {cmd} "
 
 
@@ -188,11 +175,7 @@ def live(w: Work) -> dict | None:
 def open_browser(link: str) -> None:
     if os.environ.get("STUDIO_NO_BROWSER") == "1":
         return
-    opener = "open" if sys.platform == "darwin" else "xdg-open"
-    try:
-        subprocess.run([opener, link], check=False, timeout=15)
-    except (OSError, subprocess.TimeoutExpired):
-        pass
+    platforms.open_url(link)
 
 
 def start(w: Work, wait: float = 20.0, open_page: bool = True, quiet: bool = False) -> dict | None:
@@ -202,7 +185,7 @@ def start(w: Work, wait: float = 20.0, open_page: bool = True, quiet: bool = Fal
         return info
     if info:
         if info.get("watching"):
-            print(f"Review mode: the open page reloads with this render ({url(info)})")
+            print(f"Review mode: the open page offers this render when it's ready ({url(info)})")
         else:
             print(f"Review mode: opening {url(info)}")
             open_browser(url(info))
@@ -218,7 +201,7 @@ def start(w: Work, wait: float = 20.0, open_page: bool = True, quiet: bool = Fal
             stdin=subprocess.DEVNULL,
             stdout=fh,
             stderr=subprocess.STDOUT,
-            start_new_session=True,  # detached: closing the terminal doesn't stop it
+            **platforms.background(),  # detached: closing the terminal doesn't stop it
             close_fds=True,
             env=os.environ.copy(),
         )

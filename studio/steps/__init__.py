@@ -8,7 +8,6 @@ and so a cloud runner can ship exactly those files to wherever the step runs.
 from __future__ import annotations
 
 import json
-import resource
 import subprocess
 import sys
 import time
@@ -16,7 +15,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .. import heavy, runner
+from .. import heavy, platforms, runner
 from ..workdir import Work, fingerprint, write_json
 
 
@@ -137,9 +136,7 @@ def run_step(work: Work, name: str, force: bool = False, wait: bool = True) -> d
     else:
         step.run(work)
     wall = time.monotonic() - t0
-    self_rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss  # bytes on macOS
-    if sys.platform != "darwin":
-        self_rss *= 1024
+    self_rss = platforms.peak_rss_self()
     u = heavy.USAGE
     metrics = {
         "step": name,
@@ -160,6 +157,13 @@ def run_step(work: Work, name: str, force: bool = False, wait: bool = True) -> d
     # decision, a plan change) must leave the step stale, not look already applied.
     work.mark_done(name, fp, outputs, metrics)
     write_json(work / "metrics" / f"{name}.json", metrics)
+    from .. import history
+
+    try:  # every new version of a video goes into history/ (best effort: never fails the step)
+        for v in history.snapshot(work, name):
+            print(f"[studio] {name}: {v['video']} is now v{v['v']} (history/{v['video']}/)", file=sys.stderr)
+    except Exception as e:
+        print(f"[studio] {name}: couldn't record the version in history/ ({e})", file=sys.stderr)
     print(f"[studio] {name}: done in {wall:.0f} s", file=sys.stderr, flush=True)
     return metrics
 
@@ -181,7 +185,7 @@ def run_isolated(work: Work, name: str, force: bool = False) -> dict | None:
     t0 = time.monotonic()
     # Its own process group: stopping `studio make` stops the step too (SIGTERM to /usr/bin/time
     # alone would orphan it), and the step then stops its tool's group.
-    proc = subprocess.Popen(timed, stderr=subprocess.PIPE, text=True, bufsize=1, start_new_session=True)
+    proc = subprocess.Popen(timed, stderr=subprocess.PIPE, text=True, bufsize=1, **platforms.detached())
     kept: list[str] = []
     try:
         assert proc.stderr is not None

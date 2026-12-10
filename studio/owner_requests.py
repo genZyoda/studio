@@ -28,11 +28,7 @@ import threading
 import time
 from pathlib import Path
 
-try:
-    import fcntl
-except ImportError:  # not on Windows: one process at a time is all it gets there
-    fcntl = None
-
+from . import platforms
 from .workdir import Work, read_json, write_json
 
 MAX_TEXT = 4000
@@ -92,13 +88,8 @@ def _writing(w: Work):
     p = path(w)
     p.parent.mkdir(parents=True, exist_ok=True)
     with _lock, open(p.with_suffix(".lock"), "a") as fh:
-        if fcntl:
-            fcntl.flock(fh, fcntl.LOCK_EX)
-        try:
+        with platforms.locked(fh):
             yield
-        finally:
-            if fcntl:
-                fcntl.flock(fh, fcntl.LOCK_UN)
 
 
 def _load_for_write(w: Work) -> list[dict]:

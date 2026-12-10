@@ -65,7 +65,7 @@ def _ocr_lines(path: Path, level: str) -> list[str]:
         return []
     try:
         found = _ocr(path, level)
-    except ImportError:  # no ocrmac (not macOS, or the privacy extra isn't installed)
+    except ImportError:  # no OCR engine (no ocrmac and no tesseract)
         return []
     # Vision returns boxes with the origin at the bottom left: read top to bottom, left to right.
     found.sort(key=lambda r: (-round(r[2][1] + r[2][3], 2), r[2][0]))

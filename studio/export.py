@@ -1,6 +1,6 @@
 """`studio export`: gather what gets uploaded into export/, and refuse while a privacy flag is open.
 
-Nothing is uploaded: export/ is a folder on this Mac holding the finished video and its captions,
+Nothing is uploaded: export/ is a folder on this machine holding the finished video and its captions,
 the picked thumbnail, the kept clips and the upload kit, ready for the owner to upload by hand.
 
 It refuses, saying why, while:

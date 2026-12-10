@@ -105,3 +105,18 @@ def test_frame_times_pair_by_frame_number():
         "[Parsed_showinfo_3 @ 0x1] n: 842 pts:   2986 pts_time:1493    duration: 1\n"
     )
     assert frame_times(log) == {0: 0.0, 1: 1.5, 842: 1493.0}
+
+
+def test_red_style_boxes_stay_apart_and_render_a_red_fill():
+    from studio.privacy import blur_boxes
+    from studio.steps.render import _delogo_chain
+
+    plain = {"t0": 1.0, "t1": 2.0, "x": 100, "y": 100, "w": 200, "h": 300}
+    red = plain | {"style": "red"}
+    boxes = blur_boxes([], [plain, red], (1528, 858))
+    assert sorted(b.get("style", "") for b in boxes) == ["", "red"]
+    chain = _delogo_chain(boxes, 0.0, 10.0)
+    assert sum(c.startswith("delogo=") for c in chain) == 2
+    assert [c for c in chain if c.startswith("drawbox=")] and all(
+        "0xd6283a" in c for c in chain if "drawbox" in c
+    )

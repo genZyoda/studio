@@ -112,19 +112,22 @@ def blur_boxes(flags: Sequence[dict], manual: Sequence[dict], size: tuple[int, i
     """
     w, h = size
     groups: dict[tuple, list[tuple[float, float]]] = {}
-    items = [(f["box"], f["t0"], f["t1"]) for f in flags]
-    items += [([m["x"], m["y"], m["x"] + m["w"], m["y"] + m["h"]], m["t0"], m["t1"]) for m in manual]
-    for box, t0, t1 in items:
+    items = [(f["box"], f["t0"], f["t1"], "") for f in flags]
+    items += [
+        ([m["x"], m["y"], m["x"] + m["w"], m["y"] + m["h"]], m["t0"], m["t1"], m.get("style") or "")
+        for m in manual
+    ]
+    for box, t0, t1, style in items:
         x0 = max(2, int(box[0]) - BOX_PAD)
         y0 = max(2, int(box[1]) - BOX_PAD)
         x1 = min(w - 2, int(box[2]) + BOX_PAD)
         y1 = min(h - 2, int(box[3]) + BOX_PAD)
         if x1 - x0 < 4 or y1 - y0 < 4:
             continue
-        key = (x0 // 8 * 8, y0 // 8 * 8, -(-x1 // 8) * 8, -(-y1 // 8) * 8)
+        key = (x0 // 8 * 8, y0 // 8 * 8, -(-x1 // 8) * 8, -(-y1 // 8) * 8, style)
         groups.setdefault(key, []).append((t0, t1))
     out = []
-    for (x0, y0, x1, y1), spans in groups.items():
+    for (x0, y0, x1, y1, style), spans in groups.items():
         spans.sort()
         merged: list[list[float]] = []
         for a, b in spans:
@@ -133,5 +136,6 @@ def blur_boxes(flags: Sequence[dict], manual: Sequence[dict], size: tuple[int, i
             else:
                 merged.append([a, b])
         x0, y0, x1, y1 = max(x0, 2), max(y0, 2), min(x1, w - 2), min(y1, h - 2)
-        out.append({"x": x0, "y": y0, "w": x1 - x0, "h": y1 - y0, "spans": merged})
+        box = {"x": x0, "y": y0, "w": x1 - x0, "h": y1 - y0, "spans": merged}
+        out.append(box | {"style": style} if style else box)
     return out

@@ -4,14 +4,14 @@
 from its owner. It is built so an agent's status message can be one line plus this command.
 
 ```sh
-studio review ~/Movies/studio/<name>            # serve it and open the browser
-studio review ~/Movies/studio/<name> --no-open
-studio review ~/Movies/studio/<name> --summary  # print what needs you, and new requests, and exit
-studio review ~/Movies/studio/<name> --picked-up <id>...       # an agent is on these comments
-studio review ~/Movies/studio/<name> --done <id> --reply "..."  # done, with what changed
+studio review <workdir>            # serve it and open the browser
+studio review <workdir> --no-open
+studio review <workdir> --summary  # print what needs you, and new requests, and exit
+studio review <workdir> --picked-up <id>...       # an agent is on these comments
+studio review <workdir> --done <id> --reply "..."  # done, with what changed
 studio review --link                            # the page's link for the video worked on last (starts it if needed)
 studio review --stop                            # stop review mode (every work folder, or name one)
-studio export ~/Movies/studio/<name>            # gather the upload files; refuses while a privacy flag is open
+studio export <workdir>            # gather the upload files; refuses while a privacy flag is open
 ```
 
 With no work folder, `studio review` uses the one worked on last.
@@ -33,8 +33,10 @@ Set `auto_review = true` in the owner's studio config (`~/.config/studio/config.
 starts `studio review` in the background, detached from the terminal, and opens the browser on the
 page. There is one review server per work folder, recorded in `review/server.json` (pid, port and
 token; owner-only permissions). Starting review mode again, or running `studio review` by hand,
-reuses it: an open page notices the new render within a few seconds and reloads (or, if you're
-typing or the video is playing, offers a Reload button), and the browser is opened again only if
+reuses it: an open page notices a new render within a few seconds and offers it ("Load it at
+m:ss"), never reloading by itself; until you press, it keeps streaming the version it loaded (the
+server holds that file open, so a render swapping a new one in can't change what's playing). The
+browser is opened again only if
 no page is open. The server stops on `studio review --stop`, or by itself after
 `STUDIO_REVIEW_IDLE_HOURS` (default 4) with no page open. A broken config file never fails a make:
 review mode just stays off, with a note. `STUDIO_AUTO_REVIEW=0|1` overrides the setting.
@@ -112,7 +114,7 @@ that moment), double-click the timeline, use **Comment** in the top bar, or the 
 thumbnail, title, chapter, the description, a post or a privacy flag. Comments show on the
 timeline, in the Comments band and on the thing they're about, with their status: **new** (waiting
 for Claude), **picked up** (Claude is on it), **done** (with a line saying what changed). The page
-polls for changes, so status moves without a reload, and a new render reloads the page. A comment
+polls for changes, so status moves without a reload, and a new render is offered, not forced. A comment
 nobody picked up yet can be taken back. Each one saves to `review/requests.json`:
 
 ```json
@@ -206,3 +208,47 @@ POST.
 `studio make` and `studio review` also write the page to `review/index.html`. Opened as a file it
 plays the video and clips and shows everything, read-only, and says to run `studio review` to
 decide.
+
+## Decisions render by themselves
+
+Decisions saved on the page (a privacy choice, a clip kept or dropped, a thumbnail) render without
+anyone running `studio make`: once the video is out of date with them and you've stopped deciding
+for about 20 seconds, the review server starts `studio make` in the background (output in
+`review/make.log`, owner-only). Nothing on the page moves while it runs; a banner says it's
+rendering, and when it lands the page offers the new version instead of reloading. Decisions
+saved during a render start one more when it ends. One make runs per work folder at a time,
+whoever started it (the page, an agent or a terminal): a second waits for the first.
+`STUDIO_NO_AUTO_MAKE=1` turns this off, and the banner goes back to showing the command.
+
+## Projects, history and the live view
+
+One recording is one project, and one project is one work folder holding every video made from it:
+the long cut (`out/video.mp4`, id `main`) and each clip (`clips/<name>-16x9.mp4` and `-9x16.mp4`,
+id `clip-<name>`).
+
+- `history/versions.json` lists every version of every video: its number, when it was made, the
+  make that made it, why (`studio make --reason`, or "your decisions on the review page" for a
+  render the page started), which steps re-ran, its length and size. A version is added only when
+  the file really changed, so a make that reuses a clip adds nothing.
+- `history/<video>/v<n>.mp4` (and `v<n>-9x16.mp4` for a clip's vertical cut) is the kept file, and
+  `v<n>.jpg` a small poster frame. The newest `history_keep` (default 5) keep their files; older
+  ones stay listed without them. The long cut's versions are hard links where the file system
+  allows (the render renames a new file over the old one, so the link holds the old version);
+  clips are copied, because they're rewritten in place.
+- `history/live.json` is the make running now: its steps in order, the one running and since when,
+  the steps already visited and which of them re-ran, and how long each took last time (from
+  `metrics/`). `history/events.jsonl` has a line per make start, step done, and make done, failed or
+  stopped. A make whose process is gone reads as stopped.
+
+On the review page, **Project** shows each video as a card: its live state (making, with the
+step; queued; or idle), its versions as buttons (press one to play that version in place), and
+when and why each was made. It polls `/api/project` every few seconds while a make runs and never
+replaces a video that's playing. **All projects, live** opens `/projects`: every work folder in
+the studio folder, the ones being made first, each with its videos, and a button that opens that
+project's own review page (starting its server in the background if it isn't running). Both
+need the page's token like everything else; `/projects` only reads files under the studio folder,
+and only poster frames recorded in a project's `history/versions.json`. The listing carries no
+other project's link or token: another project's page (with its own token) is handed out only when
+you press its button, which starts that project's server if needed. A project made before history
+existed shows its versions once its own review server has run: it records what it holds then as
+each video's v1.

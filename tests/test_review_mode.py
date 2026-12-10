@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import stat
 import subprocess
 import sys
 import threading
@@ -17,7 +16,7 @@ from studio import autoreview, cli, owner_requests, review, stills
 from studio.review_page import build, page_html, summary
 from studio.workdir import read_json
 
-from .conftest import FFMPEG
+from .conftest import FFMPEG, assert_mode
 from .test_review_page import _plan, _req, _work, server  # noqa: F401  (the server fixture)
 
 # ----------------------------------------------------------------------------- requests
@@ -141,7 +140,7 @@ def test_version_tells_whether_a_page_is_watching_and_changes_with_a_render(serv
 def test_the_registry_is_private_and_review_mode_reuses_and_stops_it(server, capsys):  # noqa: F811
     w, port, token = server
     reg = autoreview.registry(w)
-    assert stat.S_IMODE(reg.stat().st_mode) == 0o600
+    assert_mode(reg, 0o600)
     info = autoreview.live(w)
     assert info and info["port"] == port and info["token"] == token
     os.environ["STUDIO_NO_BROWSER"] = "1"

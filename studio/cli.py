@@ -96,6 +96,7 @@ def _use_runner(kind: str | None) -> None:
 
 def cmd_make(a) -> None:
     _use_runner(a.runner)
+    config.check_ffmpeg()  # a build without libass or drawtext fails here, with how to get one
     w = _work_for(a.target, a.name, a.mic, a.camera)
     _ensure_plan(w, a.plan, a.mascot, a.mascot_mode, a.no_mascot)
     order = steps.ORDER
@@ -104,12 +105,20 @@ def cmd_make(a) -> None:
     if a.until:
         order = order[: order.index(a.until) + 1]
     force = set((a.force or "").split(",")) - {""}
-    decisions.sync_privacy(w)  # the render reads privacy/decisions.json
-    results = []
-    for name in order:
-        m = steps.run_isolated(w, name, force=name in force or "all" in force)
-        if m:
-            results.append(m)
+    from . import auto_make, history
+
+    reason = a.reason or os.environ.get("STUDIO_MAKE_REASON") or ""
+    with auto_make.make_lock(w, say=lambda s: print(s, flush=True)):  # one make per folder at a time
+        # history/live.json says what's being made right now; history/ keeps every version of every video
+        with history.recording(w, order, reason) as live:
+            decisions.sync_privacy(w)  # the render reads privacy/decisions.json
+            results = []
+            for name in order:
+                live.step_start(name)
+                m = steps.run_isolated(w, name, force=name in force or "all" in force)
+                live.step_end(name, ran=bool(m), seconds=(m or {}).get("wall_seconds"))
+                if m:
+                    results.append(m)
     _print_metrics(w, order)
     from .review_page import summary, try_write_static
 
@@ -120,7 +129,9 @@ def cmd_make(a) -> None:
     print("\n" + (summary(w, model) if model else f"Review: studio review {w.path}"))
     from . import autoreview
 
-    if autoreview.enabled():  # review mode opens by itself (auto_review in the owner's config)
+    if (
+        autoreview.enabled() and os.environ.get("STUDIO_FROM_REVIEW") != "1"
+    ):  # review mode opens by itself (auto_review in the owner's config); a render the review server started has its page open already
         try:
             autoreview.start(w)
         except (Exception, KeyboardInterrupt) as e:  # the make itself is done: never fail it here
@@ -446,7 +457,7 @@ def cmd_taste(a) -> None:
     """The owner's taste dataset (studio/taste.py): sync a work folder, flush, export, status."""
     if a.action == "export":
         out, n = taste.export(Path(a.out).expanduser() if a.out else None)
-        print(f"Wrote {n} examples to {out} (chat fine-tuning JSONL, owner-only; it stays on this Mac).")
+        print(f"Wrote {n} examples to {out} (chat fine-tuning JSONL, owner-only; it stays on this machine).")
         return
     if not taste.db_name():
         raise SystemExit(
@@ -502,7 +513,21 @@ def cmd_mascots(a) -> None:
             print(d.name)
 
 
+def _utf8_mode() -> None:
+    """Windows reads and writes text in the locale's code page unless Python runs in UTF-8 mode, and
+    studio's files (comments, titles, transcripts) are UTF-8: run again in UTF-8 mode. Every step
+    process studio starts inherits it."""
+    if sys.platform != "win32" or sys.flags.utf8_mode or os.environ.get("PYTHONUTF8") == "0":
+        return
+    import subprocess
+
+    env = {**os.environ, "PYTHONUTF8": "1"}
+    raise SystemExit(subprocess.call([sys.executable, "-X", "utf8", "-m", "studio", *sys.argv[1:]], env=env))
+
+
 def main(argv: list[str] | None = None) -> None:
+    if argv is None:
+        _utf8_mode()
     p = argparse.ArgumentParser(prog="studio", description="Local, memory-safe video pipeline.")
     sub = p.add_subparsers(dest="cmd", required=True)
 
@@ -528,6 +553,10 @@ def main(argv: list[str] | None = None) -> None:
         "--runner",
         choices=runner.RUNNERS,
         help="where face-copy (LivePortrait) animation runs: here (default) or a remote GPU worker (docs/cloud.md)",
+    )
+    s.add_argument(
+        "--reason",
+        help="why this make runs, in a few words; shown beside the new versions in the project history",
     )
     s.set_defaults(fn=cmd_make)
 

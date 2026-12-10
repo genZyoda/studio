@@ -1,4 +1,5 @@
-"""transcribe: word-timed transcript with mlx_whisper, run once and cached."""
+"""transcribe: word-timed transcript with Whisper (mlx_whisper on Apple silicon, faster-whisper
+elsewhere; see whisper_worker.py), run once and cached."""
 
 from __future__ import annotations
 
@@ -20,7 +21,10 @@ def _params(w: Work) -> dict:
 def _run(w: Work) -> None:
     py = config.tools().whisper_python
     if not py:
-        raise SystemExit("transcribe needs a Python with mlx_whisper: set STUDIO_WHISPER_PYTHON")
+        raise SystemExit(
+            "transcribe needs a Python with a Whisper backend: pip install -e '.[whisper]' "
+            "(mlx-whisper on Apple silicon, faster-whisper elsewhere), or set STUDIO_WHISPER_PYTHON"
+        )
     p = _params(w)
     out = w / "transcript" / "words.json"
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -33,7 +37,7 @@ def _run(w: Work) -> None:
 register(
     Step(
         name="transcribe",
-        summary="transcribe the microphone with mlx_whisper (word timestamps)",
+        summary="transcribe the microphone with Whisper (word timestamps)",
         run=_run,
         inputs=lambda w: [w / "audio" / "mic16k.wav"],
         outputs=lambda w: [w / "transcript" / "words.json"],

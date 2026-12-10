@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import html
 import json
+import os
 import re
 import shlex
 import sys
@@ -369,15 +370,26 @@ def build(w: Work, with_states: bool = True) -> dict:
         "outputs": outputs,
         "decisions": dec,
         "requests": owner_requests.load(w),
+        "project": _project(w),
     }
     stills.attach(w, m)  # the frame stills already cut (studio review and make cut the rest)
     return m
 
 
+def _project(w: Work) -> dict | None:
+    """Every video in this project with its versions and what's being made (studio.history)."""
+    try:
+        from . import history
+
+        return history.project(w)
+    except Exception:  # the page still shows the rest
+        return None
+
+
 def _shell(p: Path) -> str:
     s = str(p)
     home = str(Path.home())
-    if s.startswith(home + "/"):
+    if s.startswith(home + os.sep):
         s = "~" + s[len(home) :]
     return s if re.fullmatch(r"[~\w./-]+", s) else "'" + s.replace("'", "'\\''") + "'"
 

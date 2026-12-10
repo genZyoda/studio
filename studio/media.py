@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import functools
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -85,13 +86,21 @@ def between(ranges: list[tuple[float, float]], var: str = "t") -> str:
     return any_of([f"between({var},{a - 0.0005:.4f},{b - 0.0005:.4f})" for a, b in ranges])
 
 
+FONTS = (
+    "/System/Library/Fonts/Supplemental/Arial Bold.ttf",  # macOS
+    "/System/Library/Fonts/Helvetica.ttc",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",  # Debian, Ubuntu
+    "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-Bold.ttf",  # Fedora
+    "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",  # Arch
+)
+
+
 def font() -> str:
-    for p in (
-        "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
-        "/System/Library/Fonts/Helvetica.ttc",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-    ):
-        if Path(p).exists():
+    """A bold font file for drawtext: STUDIO_FONT, else a common one for this OS ("" if none)."""
+    env = os.environ.get("STUDIO_FONT")
+    windir = os.environ.get("WINDIR", r"C:\Windows")
+    for p in (env, *FONTS, str(Path(windir) / "Fonts" / "arialbd.ttf")):
+        if p and Path(p).exists():
             return p
     return ""
 

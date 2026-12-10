@@ -8,7 +8,7 @@ is built fresh on every load (its inline script carries a per-load nonce, and th
 Policy allows nothing from outside this server), and choices save to review/decisions.json.
 
 Review mode (studio.autoreview) runs this same server in the background: it registers itself in
-review/server.json, the open page polls /api/version to reload after a new render, "Tell Claude"
+review/server.json, the open page polls /api/version to offer a new render (never reloading by itself), "Tell Claude"
 messages POST to /api/request (review/requests.json), and `studio review --stop` POSTs to
 /api/shutdown. Without a page open for idle_s seconds, it stops by itself.
 """
@@ -29,7 +29,18 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import autoreview, comment_hook, config, decisions, owner_requests, taste
+from . import (
+    auto_make,
+    autoreview,
+    comment_hook,
+    config,
+    decisions,
+    history,
+    owner_requests,
+    platforms,
+    projects,
+    taste,
+)
 from .workdir import Work
 
 # Files the page may load, by folder in the work folder (names only: no "/" or leading dot).
@@ -53,6 +64,7 @@ def csp(nonce: str) -> str:
 # A page that polled this recently is open and will reload by itself. Generous, because browsers
 # slow the timers of a hidden tab to about once a minute.
 WATCHING_S = 150.0
+PINNED_VERSIONS = 3  # video versions an open page may still be streaming
 
 
 def page_token(w: Work) -> str:
@@ -84,6 +96,15 @@ def serve(
     cookie_name = "studio_review_" + hashlib.sha256(token.encode()).hexdigest()[:12]
     hook = comment_hook.Dispatcher(w)
     keep = taste.Syncer(w)  # the owner's taste dataset, when taste_db is set
+
+    def stale_steps() -> list[str]:
+        from .review_page import _step_states
+
+        return _step_states(w)
+
+    renders = auto_make.Renderer(w, stale_steps)  # decisions render by themselves, in the background
+    pins: dict[str, int] = {}  # video version -> an open fd, so an open page keeps its version
+    pins_lock = threading.Lock()
     priv = (w / "privacy").resolve()
     screen = Path(w.source["screen"])
     seen = {"any": time.time(), "poll": 0.0}
@@ -108,6 +129,26 @@ def serve(
             except OSError:
                 continue
         return "-"
+
+    def pin_video() -> str | None:
+        """Open the current video and keep it open under its version id. A render swaps a new
+        file in (rename), but this fd still reads the version the page loaded, so a page that is
+        playing never streams half of one render and half of the next."""
+        p = video_file()
+        try:
+            fd = platforms.open_read(p)
+        except OSError:
+            return None
+        st = os.fstat(fd)
+        vid = f"{st.st_ino}.{st.st_mtime_ns}"
+        with pins_lock:
+            if vid in pins:
+                os.close(fd)
+            else:
+                pins[vid] = fd
+                while len(pins) > PINNED_VERSIONS:  # oldest first (dicts keep insertion order)
+                    os.close(pins.pop(next(iter(pins))))
+        return vid
 
     def reqs_rev() -> str:
         try:
@@ -170,8 +211,37 @@ def serve(
                 if "probe=1" not in (urlparse(self.path).query or ""):
                     seen["poll"] = time.time()
                 return self._json(
-                    {"pid": os.getpid(), "rev": rev(), "watching": watching, "reqs": reqs_rev()}
+                    {
+                        "pid": os.getpid(),
+                        "rev": rev(),
+                        "watching": watching,
+                        "reqs": reqs_rev(),
+                        "rendering": renders.pending(),
+                    }
                 )
+            if path == "/api/project":  # every video in this project, its versions, what's being made
+                return self._json(history.project(w))
+            if path == "/media/history":  # an earlier version of one of this project's videos
+                q = parse_qs(urlparse(self.path).query)
+                vid, n = q.get("video", [""])[0], q.get("v", [""])[0]
+                f = (
+                    history.version_file(w, vid, int(n), vertical=q.get("shape", [""])[0] == "9x16")
+                    if n.isdigit()
+                    else None
+                )
+                if not f:
+                    return self.send_error(HTTPStatus.NOT_FOUND)
+                return self._file(f, "video/mp4", ranged=True)
+            if path == "/history-poster":  # a version's poster frame, here or in another project
+                q = parse_qs(urlparse(self.path).query)
+                f = projects.poster(w, q.get("p", [""])[0], q.get("video", [""])[0], q.get("v", [""])[0])
+                if not f:
+                    return self.send_error(HTTPStatus.NOT_FOUND)
+                return self._file(f, "image/jpeg")
+            if path == "/projects":  # every project in the studio folder, live
+                return self._projects_page()
+            if path == "/api/projects":
+                return self._json({"projects": projects.listing(w)})
             if path == "/api/requests":  # comments and their status (the page polls it)
                 return self._json({"requests": owner_requests.load(w)})
             if path == "/api/decisions":  # the privacy report's own API
@@ -179,6 +249,13 @@ def serve(
             if path == "/media/screen":
                 return self._file(screen, "video/mp4", ranged=True)
             if path == "/media/video":
+                vid = parse_qs(urlparse(self.path).query).get("v", [""])[0]
+                with pins_lock:
+                    fd = pins.get(vid)
+                    if fd is not None:
+                        fd = os.dup(fd)  # this request's own copy: a pin closed meanwhile can't pull it away
+                if fd is not None:
+                    return self._file(video_file(), "video/mp4", ranged=True, fd=fd)
                 return self._file(video_file(), "video/mp4", ranged=True)
             m = FILE_ROUTE.fullmatch(unquote(path))
             if m and ".." not in m.group(2):
@@ -203,6 +280,7 @@ def serve(
                 "/api/request",
                 "/api/request/remove",
                 "/api/shutdown",
+                "/api/projects/open",
             ):
                 return self.send_error(HTTPStatus.NOT_FOUND)
             try:
@@ -223,6 +301,11 @@ def serve(
                 self._json({"ok": True})
                 threading.Thread(target=httpd.shutdown, daemon=True).start()
                 return None
+            if path == "/api/projects/open":  # open another project's review page (its own server)
+                link = projects.open_link(w, body.get("name"))
+                if not link:
+                    return self.send_error(HTTPStatus.NOT_FOUND)
+                return self._json({"ok": True, "url": link})
             if path == "/api/request":  # "Tell Claude what to change"
                 saved = owner_requests.add(w, body)
                 if not saved:
@@ -244,9 +327,11 @@ def serve(
                 doc["privacy"] = {**(doc.get("privacy") or {}), **flags}
                 decisions.save(w, doc)
                 keep.poke()
+                renders.poke()
                 return self._json({"ok": True})
             decisions.save(w, body)
             keep.poke()
+            renders.poke()
             self._json({"ok": True, **self._state()})
 
         def _state(self) -> dict:
@@ -255,6 +340,8 @@ def serve(
             return {
                 "decisions": decisions.load(w),
                 "stale": _step_states(w),
+                "rendering": renders.pending(),
+                "auto_render": auto_make.enabled(),
                 "active_plan": w.plan_name,
                 "rendered_plan": decisions.rendered_plan(w),
                 "requests": owner_requests.load(w),
@@ -268,8 +355,21 @@ def serve(
             nonce = secrets.token_urlsafe(16)
             m = build(w)
             m["rev"] = rev()  # the page's starting point, so a render landing before its first poll counts
+            m["video_pin"] = pin_video()
+            m["rendering"] = renders.pending()
+            m["auto_render"] = auto_make.enabled()
             stills.attach(w, m, make=True)
             data = page_html(m, nonce=nonce).encode()
+            self.send_response(HTTPStatus.OK)
+            self.send_header("set-cookie", f"{cookie_name}={token}; Path=/; HttpOnly; SameSite=Strict")
+            self.send_header("content-security-policy", csp(nonce))
+            self._common("text/html; charset=utf-8", len(data))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _projects_page(self):
+            nonce = secrets.token_urlsafe(16)
+            data = projects.page_html(projects.listing(w), nonce=nonce, here=w.name).encode()
             self.send_response(HTTPStatus.OK)
             self.send_header("set-cookie", f"{cookie_name}={token}; Path=/; HttpOnly; SameSite=Strict")
             self.send_header("content-security-policy", csp(nonce))
@@ -292,10 +392,21 @@ def serve(
             self.end_headers()
             self.wfile.write(data)
 
-        def _file(self, p: Path, ctype: str, ranged: bool = False, set_cookie: bool = False):
-            if not p.is_file():
-                return self.send_error(HTTPStatus.NOT_FOUND)
-            size = p.stat().st_size
+        def _file(
+            self, p: Path, ctype: str, ranged: bool = False, set_cookie: bool = False, fd: int | None = None
+        ):
+            if fd is None:
+                if not p.is_file():
+                    return self.send_error(HTTPStatus.NOT_FOUND)
+                try:
+                    fd = platforms.open_read(p)
+                except OSError:
+                    return self.send_error(HTTPStatus.NOT_FOUND)
+            with os.fdopen(fd, "rb") as fh:
+                return self._send(fh, ctype, ranged, set_cookie)
+
+        def _send(self, fh, ctype: str, ranged: bool, set_cookie: bool):
+            size = os.fstat(fh.fileno()).st_size
             start, end = 0, size - 1
             rng = self.headers.get("range") if ranged else None
             m = re.fullmatch(r"bytes=(\d*)-(\d*)", rng or "")
@@ -321,18 +432,17 @@ def serve(
             self._common(ctype, length)
             self.send_header("accept-ranges", "bytes")
             self.end_headers()
-            with open(p, "rb") as fh:
-                fh.seek(start)
-                left = length
-                while left > 0:
-                    chunk = fh.read(min(1 << 20, left))
-                    if not chunk:
-                        break
-                    try:
-                        self.wfile.write(chunk)
-                    except (BrokenPipeError, ConnectionResetError):
-                        return
-                    left -= len(chunk)
+            fh.seek(start)
+            left = length
+            while left > 0:
+                chunk = fh.read(min(1 << 20, left))
+                if not chunk:
+                    break
+                try:
+                    self.wfile.write(chunk)
+                except (BrokenPipeError, ConnectionResetError):
+                    return
+                left -= len(chunk)
 
     want = port or (config.user_settings_quiet().review_port or 0)
     try:
@@ -364,6 +474,8 @@ def serve(
     if owner_requests.undispatched(w):  # comments saved while no command could run
         hook.poke()
     keep.poke()  # catch the dataset up with anything saved while no server ran
+    renders.poke()  # decisions saved while no server ran (or by an agent) render too
+    history.adopt(w, background=True)  # a project made before history: what it holds now is v1
     url = f"http://127.0.0.1:{httpd.server_address[1]}/?token={token}"
     if register:
         autoreview.write_registry(w, httpd.server_address[1], token)
@@ -399,6 +511,7 @@ def serve(
     finally:
         stopping.set()
         hook.cancel()
+        renders.cancel()
         keep.cancel()
         httpd.server_close()
         if register:
