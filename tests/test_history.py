@@ -150,7 +150,7 @@ def test_every_project_in_the_studio_folder_is_listed(tmp_path):
         items = projects.listing(beta)
         assert [p["name"] for p in items] == ["alpha", "beta"]  # the one making now comes first
         assert items[0]["make"]["status"] == "running"
-        assert items[1]["here"] and items[1]["link"] == "/"
+        assert items[1]["here"] and items[1]["open"] and "link" not in items[0]
     assert projects._project_dir(beta, "../root") is None
     assert projects._project_dir(beta, "not-a-project") is None
     assert projects._project_dir(beta, "alpha") == alpha.path
@@ -205,3 +205,23 @@ def test_a_project_made_before_history_adopts_what_it_holds_as_v1(tmp_path):
     _render(w, b"newer")
     history.adopt(w)  # once only
     assert len(history.load(w)["videos"]["main"]) == 1
+
+
+def test_a_clip_with_a_long_name_still_gets_history(tmp_path):
+    w = _work(tmp_path, {"edit": _plan()})
+    name = "a-" + "very-long-clip-title-" * 6
+    _clips(w, {name: b"long"})
+    history.snapshot(w, "clips")
+    assert history.version_file(w, f"clip-{name}", 1).read_bytes() == b"long"
+
+
+def test_a_pid_now_used_by_another_program_is_not_a_running_make(tmp_path, monkeypatch):
+    from studio import platforms
+
+    w = _work(tmp_path, {"edit": _plan()})
+    pid = os.getppid()  # alive, and not this process
+    write_json(w / "history" / "live.json", {"make": {"status": "running", "pid": pid, "order": []}})
+    monkeypatch.setattr(platforms, "command_line", lambda pid: "/usr/bin/some-other-program")
+    assert history.live_state(w)["make"]["status"] == "stopped"
+    monkeypatch.setattr(platforms, "command_line", lambda pid: "python -m studio make x")
+    assert history.live_state(w)["make"]["status"] == "running"

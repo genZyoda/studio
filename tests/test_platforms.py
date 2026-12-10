@@ -119,7 +119,7 @@ def test_detached_processes_per_platform(monkeypatch):
     assert platforms.background() == {"start_new_session": True}
     monkeypatch.setattr(sys, "platform", "win32")
     assert platforms.detached() == {"creationflags": 0x200}  # CREATE_NEW_PROCESS_GROUP
-    assert platforms.background() == {"creationflags": 0x200 | 0x8}  # ... | DETACHED_PROCESS
+    assert platforms.background() == {"creationflags": 0x200 | 0x08000000}  # ... | CREATE_NO_WINDOW
 
 
 def test_exit_signals_exist_here():

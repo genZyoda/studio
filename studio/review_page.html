@@ -808,7 +808,7 @@ if(!reduced){let raf=0;const bay=$('needs');bay.addEventListener('pointermove',e
 function renderVbar(){const b=$('vbar');b.textContent='';if(!D.video.exists)return;
   b.append(h('button',{id:'cbtn',type:'button',disabled:ro,onclick:()=>{V.pause();openComposer(mainCtx())}},'💬 Comment at '+fmt(V.currentTime||0)),h('span',{},'press ',h('kbd',{},'C'),' while it plays, or double-click the timeline'))}
 /* ------------------------------------------------------------------ the project: every video made from this recording */
-let P=D.project||null,pPick={};
+let P=D.project||null,pPick={},pPlayers={},pJson='';
 const P_KIND={long:'Long cut',clip:'Clip'};
 const histUrl=(vid,v,vert)=>'/media/history?video='+encodeURIComponent(vid)+'&v='+v+(vert?'&shape=9x16':'');
 const ago=s=>{if(!s)return'';const d=(Date.now()-Date.parse(s.replace(/([+-]\d\d)(\d\d)$/,'$1:$2')))/1000;if(isNaN(d))return s;if(d<60)return'just now';if(d<3600)return Math.round(d/60)+' min ago';if(d<86400)return Math.round(d/3600)+' h ago';return Math.round(d/86400)+' d ago'};
@@ -830,19 +830,21 @@ function renderProject(){const s=$('project');if(!s)return;s.textContent='';
     el.append(h('h3',{},h('i',{class:'kind'+(v.kind==='long'?' long':'')},P_KIND[v.kind]||v.kind),h('span',{title:v.title},v.title),
       h('em',{class:'st '+lv.state},lv.state==='making'?'● making ('+lv.step+')':lv.state==='queued'?'queued':v.gone?'dropped':v.exists?'':'not made yet')));
     const pic=h('div',{class:'ppic'});const last=vs.length?vs[vs.length-1]:null;
-    if(pick&&pick.files&&pick.files.length&&served){const vert=v.kind==='clip'&&pick.files.some(f=>f.includes('-9x16'));const vid=h('video',{controls:true,autoplay:true,playsinline:true,preload:'metadata',src:histUrl(v.id,pick.v,false)});pic.append(vid);
+    if(pick&&pick.files&&pick.files.length&&served){const vert=v.kind==='clip'&&pick.files.some(f=>f.includes('-9x16'));
+      /* the same player across re-renders, so a version you paused or finished stays where it is */
+      const key=v.id+'@'+pick.v;let vid=pPlayers[key];if(!vid){vid=h('video',{controls:true,playsinline:true,preload:'metadata',src:histUrl(v.id,pick.v,false)});pPlayers[key]=vid;vid.play().catch(()=>{})}pic.append(vid);
       if(vert)el._vert=h('a',{href:api(histUrl(v.id,pick.v,true)),target:'_blank',rel:'noopener',class:'muted',style:'font-size:12.5px'},'Open the phone (9:16) cut of v'+pick.v+' ↗')}
     else{const poster=(last&&last.poster)?'/history-poster?video='+encodeURIComponent(v.id)+'&v='+last.v:null;if(poster&&served)pic.append(img(poster,v.title));else pic.append(v.exists?'Made':'Not made yet')}
     el.append(pic);if(el._vert)el.append(el._vert);
     if(vs.length){const row=h('div',{class:'vers',role:'group','aria-label':'Versions of '+v.title});
-      for(const e of vs)row.append(h('button',{type:'button',class:(pick&&pick.v===e.v?'on':'')+(e.pruned?' pruned':''),disabled:!served||e.pruned,title:e.pruned?'not kept (only the newest are)':'play v'+e.v,onclick:()=>{pPick[v.id]=pPick[v.id]===e.v?null:e.v;renderProject()}},'v'+e.v+(e===last?' · latest':'')));
+      for(const e of vs)row.append(h('button',{type:'button',class:(pick&&pick.v===e.v?'on':'')+(e.pruned?' pruned':''),disabled:!served||e.pruned,title:e.pruned?'not kept (only the newest are)':'play v'+e.v,onclick:()=>{for(const k of Object.keys(pPlayers))if(k.startsWith(v.id+'@')){pPlayers[k].pause();delete pPlayers[k]}pPick[v.id]=pPick[v.id]===e.v?null:e.v;renderProject()}},'v'+e.v+(e===last?' · latest':'')));
       el.append(row);const e=pick||last;
       el.append(h('div',{class:'vmeta'},'v'+e.v+' · made '+ago(e.at)+(e.seconds?' · '+fmt(e.seconds):'')+(e.reason?' · '+e.reason:'')+(e.reran&&e.reran.length?' · re-ran '+e.reran.join(', '):'')))}
     else el.append(h('div',{class:'vmeta'},'No versions yet: the first is kept when it’s made.'));
     g.append(el)}
   s.append(g);
   if(P.events&&P.events.length){const ev=h('div',{class:'pevents'});for(const e of P.events.slice().reverse().slice(0,14))ev.append(h('div',{},ago(e.at)+' · '+e.event.replace('-',' ')+(e.step?' '+e.step:'')+(e.seconds?' ('+Math.round(e.seconds)+' s)':'')+(e.reason?' · '+e.reason:'')));s.append(ev)}}
-function pollProject(){if(!served)return;fetch(api('/api/project')).then(r=>r.ok?r.json():null).then(j=>{if(!j)return;const playing=[...document.querySelectorAll('#project video')].some(x=>!x.paused);P=j;if(!playing)renderProject()}).catch(()=>{}).finally(()=>setTimeout(pollProject,P&&P.make&&P.make.status==='running'?2500:12000))}
+function pollProject(){if(!served)return;fetch(api('/api/project')).then(r=>r.ok?r.text():null).then(t=>{if(!t||t===pJson)return;pJson=t;P=JSON.parse(t);renderProject()}).catch(()=>{}).finally(()=>setTimeout(pollProject,P&&P.make&&P.make.status==='running'?2500:12000))}
 function renderAll(){renderProject();renderQueue();renderBanners();renderTimeline();renderGroups();renderEdits();renderClips();renderThumbs();renderKit();renderCuts();renderComments();renderFlags();renderDrawer()}
 $('title').textContent=D.title;document.title='Review · '+D.title;
 if(!D.privacy){$('rawbox').style.display='none';if(!G().length)$('privacy').style.display='none'}else if(D.privacy.screen_exists){S.src=screenUrl();
@@ -858,7 +860,7 @@ if(served){
   let rev=D.rev||null,reqsRev=null;
   const refreshReqs=()=>fetch(api('/api/requests')).then(r=>r.ok?r.json():null).then(j=>{if(!j||!Array.isArray(j.requests))return;REQ=j.requests;
     const typing=document.activeElement&&document.activeElement.tagName==='TEXTAREA';if(!busy())renderAll();else{renderComments();if(!typing)renderDrawer()}}).catch(()=>{});
-  const busy=()=>{const a=document.activeElement;return(a&&a.tagName==='TEXTAREA')||Object.values(drafts).some(d=>d.text&&d.text.replace(/^At [0-9:]+: $/,'').trim())||(V&&!V.paused)||(S&&!S.paused)||!!drawing||inflight>0};
+  const busy=()=>{const a=document.activeElement;return(a&&a.tagName==='TEXTAREA')||Object.values(drafts).some(d=>d.text&&d.text.replace(/^At [0-9:]+: $/,'').trim())||(V&&!V.paused)||(S&&!S.paused)||Object.values(pPlayers).some(x=>!x.paused)||!!drawing||inflight>0};
   setInterval(()=>{fetch(api('/api/version')).then(r=>r.ok?r.json():null).then(j=>{if(!j)return;
     if(j.reqs!==undefined){if(reqsRev!==null&&j.reqs!==reqsRev)refreshReqs();reqsRev=j.reqs}
     if(j.rendering!==undefined&&j.rendering!==D.rendering){D.rendering=j.rendering;renderBanners()}

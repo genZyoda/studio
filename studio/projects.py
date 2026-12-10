@@ -13,7 +13,7 @@ import json
 import re
 from pathlib import Path
 
-from . import autoreview, history, platforms
+from . import autoreview, history
 from .workdir import Work, read_json
 
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._()&+,'-]{0,200}")
@@ -34,12 +34,13 @@ def _project_dir(w: Work, name: object) -> Path | None:
 
 
 def _link(w: Work, d: Path) -> str | None:
-    """The review page of a project whose server is running (its registry and a live pid)."""
+    """The review page of a project whose server is running (its registry, and its pid is still
+    a review server: after a restart the pid may belong to something else)."""
     if d == w.path:
         return "/"
     try:
-        info = json.loads((d / "review" / "server.json").read_text())
-        if platforms.pid_alive(int(info["pid"])):
+        info = json.loads((d / "review" / "server.json").read_text(encoding="utf-8"))
+        if autoreview._is_review_server(int(info["pid"])):
             return autoreview.url(info)
     except (OSError, ValueError, KeyError, TypeError):
         pass
@@ -47,19 +48,21 @@ def _link(w: Work, d: Path) -> str | None:
 
 
 def listing(w: Work) -> list[dict]:
-    for src in root(w).glob("*/source.json"):  # projects made before history: their videos as v1
-        history.adopt(Work(src.parent), background=True)
+    """Every project, without other projects' links: a page's token opens only its own folder's
+    files, and another project's page (and its token) is handed out only when the owner asks to
+    open it (POST /api/projects/open). A project made before history shows its versions once its
+    own review server has run (it adopts what it holds then)."""
     out = []
     for p in history.all_projects(root(w)):
-        d = root(w) / p["name"]
-        p["here"] = d.resolve() == w.path
-        p["link"] = _link(w, d.resolve())
+        d = (root(w) / p["name"]).resolve()
+        p["here"] = d == w.path
+        p["open"] = p["here"] or _link(w, d) is not None
         out.append(p)
     return out
 
 
 def poster(w: Work, name: str, vid: str, v: str) -> Path | None:
-    d = _project_dir(w, name)
+    d = w.path if name in ("", w.name) else _project_dir(w, name)
     if not d or not history.VIDEO_ID.fullmatch(vid or "") or not (v or "").isdigit():
         return None
     try:
@@ -132,7 +135,7 @@ function h(tag,attrs,...kids){const e=document.createElement(tag);for(const [k,v
   for(const c of kids.flat()){if(c==null||c===false)continue;e.append(c instanceof Node?c:document.createTextNode(String(c)));}return e;}
 const fmt=t=>{if(t==null||isNaN(t))return'';t=Math.max(0,Math.floor(t));const m=Math.floor(t/60),s=t%60;return m+':'+String(s).padStart(2,'0')};
 const ago=sec=>{if(!sec)return'';const d=Date.now()/1000-sec;if(d<60)return'just now';if(d<3600)return Math.round(d/60)+' min ago';if(d<86400)return Math.round(d/3600)+' h ago';return Math.round(d/86400)+' d ago'};
-async function openP(p,btn){if(p.link){location.href=p.link==='/'?api('/'):p.link;return}btn.disabled=true;btn.textContent='Opening…';
+async function openP(p,btn){if(p.here){location.href=api('/');return}btn.disabled=true;btn.textContent='Opening…';
   try{const r=await fetch(api('/api/projects/open'),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name:p.name})});const j=await r.json();if(j.url){location.href=j.url;return}}catch(e){}
   btn.disabled=false;btn.textContent='Couldn’t open it'}
 function render(){const list=$('list');list.textContent='';
@@ -141,7 +144,7 @@ function render(){const list=$('list');list.textContent='';
   if(!L.length){list.append(h('div',{class:'empty'},'No projects yet.'));return}
   for(const p of L){const m=p.make||{};const running=m.status==='running';
     const el=h('section',{class:'proj'+(running?' running':'')});
-    const btn=h('button',{type:'button',onclick:e=>openP(p,e.currentTarget)},p.here?'Open its review page':p.link?'Open review page':'Open review page');
+    const btn=h('button',{type:'button',onclick:e=>openP(p,e.currentTarget)},p.here?'Open its review page':'Open review page');
     el.append(h('div',{class:'ph'},h('h2',{},p.name),p.here?h('span',{class:'badge here'},'this page'):'',
       running?h('span',{class:'badge run'},'● making: '+(m.current||'starting')+(m.elapsed?' · '+fmt(m.elapsed):'')):m.status==='failed'?h('span',{class:'badge bad'},'last make failed'):'',
       h('span',{class:'badge'},(p.videos||[]).length+' videos'),h('span',{class:'badge'},'active '+ago(p.at)),h('span',{class:'grow'}),btn));

@@ -234,7 +234,7 @@ def serve(
                 return self._file(f, "video/mp4", ranged=True)
             if path == "/history-poster":  # a version's poster frame, here or in another project
                 q = parse_qs(urlparse(self.path).query)
-                f = projects.poster(w, q.get("p", [w.name])[0], q.get("video", [""])[0], q.get("v", [""])[0])
+                f = projects.poster(w, q.get("p", [""])[0], q.get("video", [""])[0], q.get("v", [""])[0])
                 if not f:
                     return self.send_error(HTTPStatus.NOT_FOUND)
                 return self._file(f, "image/jpeg")

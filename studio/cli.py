@@ -509,7 +509,21 @@ def cmd_mascots(a) -> None:
             print(d.name)
 
 
+def _utf8_mode() -> None:
+    """Windows reads and writes text in the locale's code page unless Python runs in UTF-8 mode, and
+    studio's files (comments, titles, transcripts) are UTF-8: run again in UTF-8 mode. Every step
+    process studio starts inherits it."""
+    if sys.platform != "win32" or sys.flags.utf8_mode or os.environ.get("PYTHONUTF8") == "0":
+        return
+    import subprocess
+
+    env = {**os.environ, "PYTHONUTF8": "1"}
+    raise SystemExit(subprocess.call([sys.executable, "-X", "utf8", "-m", "studio", *sys.argv[1:]], env=env))
+
+
 def main(argv: list[str] | None = None) -> None:
+    if argv is None:
+        _utf8_mode()
     p = argparse.ArgumentParser(prog="studio", description="Local, memory-safe video pipeline.")
     sub = p.add_subparsers(dest="cmd", required=True)
 
