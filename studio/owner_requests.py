@@ -198,7 +198,7 @@ def mark_dispatched(w: Work, ids: list[str]) -> int:
     """Note that the owner's comment command was run for these (so it runs once per comment)."""
 
     def note(r: dict) -> bool:
-        if r.get("dispatched_at"):
+        if r.get("dispatched_at") and _age(r["dispatched_at"]) <= STALE_DISPATCH_S:
             return False
         r["dispatched_at"] = _now()
         return True
@@ -215,8 +215,27 @@ def clear_dispatched(w: Work, ids: list[str]) -> int:
     return _update(w, ids, clear)
 
 
+# A comment handed to the command that nobody picked up in this long is handed over again: the
+# command may have failed after its server stopped (and with it the watcher that hands back).
+STALE_DISPATCH_S = 15 * 60
+
+
+def _age(ts: str) -> float:
+    import datetime
+
+    try:
+        return time.time() - datetime.datetime.strptime(ts, "%Y-%m-%dT%H:%M:%S%z").timestamp()
+    except (TypeError, ValueError):
+        return math.inf
+
+
 def undispatched(w: Work) -> list[dict]:
-    return [r for r in load(w) if r["status"] == "new" and not r.get("dispatched_at")]
+    return [
+        r
+        for r in load(w)
+        if r["status"] == "new"
+        and (not r.get("dispatched_at") or _age(r["dispatched_at"]) > STALE_DISPATCH_S)
+    ]
 
 
 def remove(w: Work, ids: list[str], only_new: bool = False) -> int:

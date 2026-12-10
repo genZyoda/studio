@@ -257,6 +257,24 @@ def stop(w: Work) -> bool:
     return True
 
 
+def holder(root: Path, port: int, mine: Work) -> Work | None:
+    """Another work folder whose review server holds this port, if any."""
+    try:
+        folders = [p for p in root.iterdir() if (p / "review" / "server.json").exists()]
+    except OSError:
+        return None
+    for p in folders:
+        w = Work(p)
+        if w.path.resolve() == mine.path.resolve():
+            continue
+        try:
+            if int(json.loads(registry(w).read_text()).get("port", -1)) == port and live(w):
+                return w
+        except (OSError, ValueError, TypeError):
+            continue
+    return None
+
+
 def latest(root: Path) -> Work | None:
     """The work folder used most recently (its last render, decision or comment)."""
     best, when = None, -1.0

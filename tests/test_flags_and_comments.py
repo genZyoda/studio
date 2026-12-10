@@ -377,3 +377,64 @@ def test_a_private_term_never_goes_into_a_comment_label():
     assert "'Privacy: '+g.title" not in page and "label.slice(0,200)" not in page.replace(
         "(it.group?gtell(it.group):label).slice(0,200)", ""
     )
+
+
+def test_a_comment_handed_over_long_ago_and_never_picked_up_goes_again(tmp_path):
+    w = _work(tmp_path, {"edit": _plan()})
+    r = owner_requests.add(w, {"text": "one"})
+    owner_requests.mark_dispatched(w, [r["id"]])
+    assert owner_requests.undispatched(w) == []
+    doc = json.loads((w / "review" / "requests.json").read_text())
+    doc["requests"][0]["dispatched_at"] = "2020-01-01T00:00:00+0000"  # its server stopped long ago
+    (w / "review" / "requests.json").write_text(json.dumps(doc))
+    assert [x["id"] for x in owner_requests.undispatched(w)] == [r["id"]]
+    assert owner_requests.mark_dispatched(w, [r["id"]]) == 1
+    assert owner_requests.undispatched(w) == []
+
+
+def test_the_bookmark_port_moves_to_the_video_being_reviewed(tmp_path, monkeypatch):
+    import socket
+    import threading
+
+    from studio import autoreview
+
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    cfg = tmp_path / "cfg.toml"
+    cfg.write_text(f"review_port = {port}\n")
+    monkeypatch.setenv("STUDIO_CONFIG", str(cfg))
+    monkeypatch.setenv("STUDIO_ROOT", str(tmp_path))
+    monkeypatch.setenv("STUDIO_NO_COMMENT_HOOK", "1")
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    a = _work(tmp_path / "a", {"edit": _plan()})
+    b = _work(tmp_path / "b", {"edit": _plan()})
+    # Both folders under one root, as on a real machine.
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "a").symlink_to(a.path)
+    (root / "b").symlink_to(b.path)
+    monkeypatch.setenv("STUDIO_ROOT", str(root))
+    threading.Thread(target=review.serve, args=(a,), kwargs={"open_browser": False}, daemon=True).start()
+    for _ in range(100):
+        if autoreview.live(a):
+            break
+        time.sleep(0.05)
+    assert autoreview.live(a)["port"] == port
+    threading.Thread(target=review.serve, args=(b,), kwargs={"open_browser": False}, daemon=True).start()
+    for _ in range(100):
+        info = autoreview.live(b)
+        if info:
+            break
+        time.sleep(0.05)
+    assert info["port"] == port and autoreview.live(a) is None
+
+
+def test_a_stale_poll_never_hides_a_comment_just_saved():
+    from pathlib import Path
+
+    page = (Path(review.__file__).parent / "review_page.html").read_text()
+    assert "REQ=j.requests" not in page  # every list from the server goes through mergeReq
+    assert "savedNow.set(rkey(j.request)" in page and "takenBack.add(rkey(r))" in page

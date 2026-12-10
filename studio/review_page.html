@@ -347,8 +347,12 @@ let dec=D.decisions||{version:1};
 let REQ=D.requests||[];
 /* a list from the server can be older than one already shown: keep every request either has seen, the server's status winning */
 const rkey=r=>r.id||('~'+r.at+'~'+r.text);
-function mergeReq(list){if(!Array.isArray(list))return;const seen=new Set(list.map(rkey));
-  REQ=[...list,...REQ.filter(r=>!seen.has(rkey(r)))].sort((a,b)=>(a.at||'').localeCompare(b.at||''))}
+/* The server's list wins, except that a comment this page just saved stays until a list has it,
+   and one it just took back stays gone (an older response must not undo either). */
+const savedNow=new Map(),takenBack=new Set();
+function mergeReq(list){if(!Array.isArray(list))return;const ids=new Set(list.map(rkey));const now=Date.now();
+  for(const [k,t] of savedNow)if(ids.has(k)||now-t>120000)savedNow.delete(k);
+  REQ=[...list.filter(r=>!takenBack.has(rkey(r))),...REQ.filter(r=>savedNow.has(rkey(r))&&!ids.has(rkey(r)))].sort((a,b)=>(a.at||'').localeCompare(b.at||''))}
 const $=id=>document.getElementById(id);
 const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
 function h(tag,attrs,...kids){const e=document.createElement(tag);for(const [k,v] of Object.entries(attrs||{})){if(v==null||v===false)continue;
@@ -466,7 +470,7 @@ const drafts={};
 function sentFor(item){return REQ.filter(r=>r.item===item)}
 async function sendRequest(o){inflight++;
   try{const r=await fetch(api('/api/request'),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(o)});
-  if(!r.ok)throw new Error(r.status);const j=await r.json();mergeReq(j.requests);return j.request}finally{inflight--}}
+  if(!r.ok)throw new Error(r.status);const j=await r.json();if(j.request)savedNow.set(rkey(j.request),Date.now());mergeReq(j.requests);return j.request}finally{inflight--}}
 function tellBox(o){/* o: {item,label,t,light} */
   const wrap=h('div',{class:'tell'});const d=drafts[o.item]||(drafts[o.item]={open:false,text:''});
   const sent=sentFor(o.item);
@@ -515,7 +519,7 @@ function reqRow(r){const st=STATUS[r.status]||STATUS.new;const el=h('div',{class
   if(r.reply)el.append(h('div',{class:'reply'},h('b',{},'What changed: '),r.reply));
   if(r.status==='new'&&served)el.append(h('div',{class:'row',style:'margin-top:6px'},h('button',{class:'small',type:'button',onclick:()=>takeBack(r)},'Take it back')));
   return el}
-async function takeBack(r){inflight++;try{const x=await fetch(api('/api/request/remove'),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({id:r.id})});if(!x.ok)throw new Error(x.status);const j=await x.json();REQ=j.requests;renderAll()}catch(e){toast('Couldn’t take it back: Claude may have picked it up')}finally{inflight--}}
+async function takeBack(r){inflight++;try{const x=await fetch(api('/api/request/remove'),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({id:r.id})});if(!x.ok)throw new Error(x.status);const j=await x.json();takenBack.add(rkey(r));mergeReq(j.requests);renderAll()}catch(e){toast('Couldn’t take it back: Claude may have picked it up')}finally{inflight--}}
 function renderComments(){const s=$('comments');s.textContent='';const n={new:0,picked_up:0,done:0};for(const r of REQ)n[r.status]=(n[r.status]||0)+1;
   s.append(h('div',{class:'bh'},h('h2',{},'Comments'),h('p',{},REQ.length?[n.new?n.new+' new':'',n.picked_up?n.picked_up+' picked up':'',n.done?n.done+' done':''].filter(Boolean).join(' · ')+'. They reach Claude by themselves; each shows what changed once it’s done.':'Comment on anything: press C while a video or clip plays, double-click the timeline, or use 💬 on a clip, thumbnail, title, chapter or flag.'),
     h('span',{class:'grow'}),h('button',{class:'ink',type:'button',disabled:ro,onclick:()=>openComposer(mainCtx())},'💬 New comment')));
@@ -791,7 +795,7 @@ if(served){
   fetch(api('/api/state')).then(r=>r.ok?r.json():null).then(j=>{if(!j)return;mergeReq(j.requests);if(j.decisions&&edits===0)dec=j.decisions;renderAll()}).catch(()=>{});
   /* review mode: when a new render lands, reload (or offer to, if you're typing) */
   let rev=D.rev||null,reqsRev=null;
-  const refreshReqs=()=>fetch(api('/api/requests')).then(r=>r.ok?r.json():null).then(j=>{if(!j||!Array.isArray(j.requests))return;REQ=j.requests;
+  const refreshReqs=()=>fetch(api('/api/requests')).then(r=>r.ok?r.json():null).then(j=>{if(!j||!Array.isArray(j.requests))return;mergeReq(j.requests);
     const typing=document.activeElement&&document.activeElement.tagName==='TEXTAREA';if(!busy())renderAll();else{renderComments();if(!typing)renderDrawer()}}).catch(()=>{});
   const busy=()=>{const a=document.activeElement;return(a&&a.tagName==='TEXTAREA')||Object.values(drafts).some(d=>d.text&&d.text.replace(/^At [0-9:]+: $/,'').trim())||(V&&!V.paused)||(S&&!S.paused)||!!drawing||inflight>0};
   setInterval(()=>{fetch(api('/api/version')).then(r=>r.ok?r.json():null).then(j=>{if(!j)return;

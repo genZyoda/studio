@@ -334,8 +334,20 @@ def serve(
     except OSError:
         if port:
             raise
-        print(f"[studio] review: port {want} is taken, so this page gets another", flush=True)
-        httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        httpd = None
+        # The bookmark follows the video being reviewed now: another folder's review server
+        # holding it is stopped (its page says so and can be reopened with `studio review`).
+        older = autoreview.holder(config.studio_root(), want, w) if want else None
+        if older is not None and autoreview.stop(older):
+            for _ in range(20):
+                try:
+                    httpd = ThreadingHTTPServer(("127.0.0.1", want), Handler)
+                    break
+                except OSError:
+                    time.sleep(0.1)
+        if httpd is None:
+            print(f"[studio] review: port {want} is taken, so this page gets another", flush=True)
+            httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     httpd.daemon_threads = True
     if owner_requests.undispatched(w):  # comments saved while no command could run
         hook.poke()
