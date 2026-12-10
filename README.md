@@ -88,6 +88,16 @@ finished steps are skipped, and only what depends on a change runs again.
   command, the video's path) that an agent can paste as its whole status message;
   `studio review <workdir> --summary` prints it any time. `review/index.html` is the same page as
   a plain file, read-only. See [docs/review.md](docs/review.md).
+- **One project, every video, with history**: a recording is one project, and everything made from
+  it lives in its one work folder: the long cut and every clip (a long cut with three clips is four
+  videos, all in the same folder). Every time a render or clip cut changes a video, the new version
+  is kept in `history/<video>/v<n>.mp4` with when, why (`studio make --reason "..."`; renders the
+  review page starts say "your decisions") and which steps re-ran. The newest 5 per video keep their
+  files (`history_keep` in your config); the long cut's are hard links, so they cost no space until
+  replaced. The review page's **Project** section shows each video with its versions (play any kept
+  one) and, live, what's being made right now: the running step, how long it took last time, and
+  which videos wait their turn. **All projects, live** (`/projects` on any review page) lists every
+  project in the studio folder, the ones being made first, and opens any project's review page.
 - **Review mode, no commands**: with `auto_review = true` in `~/.config/studio/config.toml`, every
   `studio make` opens the review page by itself, from a server running in the background.
   Decisions made on the page render by themselves in the background (no `studio make` to run),

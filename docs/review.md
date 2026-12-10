@@ -219,3 +219,32 @@ rendering, and when it lands the page offers the new version instead of reloadin
 saved during a render start one more when it ends. One make runs per work folder at a time,
 whoever started it (the page, an agent or a terminal): a second waits for the first.
 `STUDIO_NO_AUTO_MAKE=1` turns this off, and the banner goes back to showing the command.
+
+## Projects, history and the live view
+
+One recording is one project, and one project is one work folder holding every video made from it:
+the long cut (`out/video.mp4`, id `main`) and each clip (`clips/<name>-16x9.mp4` and `-9x16.mp4`,
+id `clip-<name>`).
+
+- `history/versions.json` lists every version of every video: its number, when it was made, the
+  make that made it, why (`studio make --reason`, or "your decisions on the review page" for a
+  render the page started), which steps re-ran, its length and size. A version is added only when
+  the file really changed, so a make that reuses a clip adds nothing.
+- `history/<video>/v<n>.mp4` (and `v<n>-9x16.mp4` for a clip's vertical cut) is the kept file, and
+  `v<n>.jpg` a small poster frame. The newest `history_keep` (default 5) keep their files; older
+  ones stay listed without them. The long cut's versions are hard links where the file system
+  allows (the render renames a new file over the old one, so the link holds the old version);
+  clips are copied, because they're rewritten in place.
+- `history/live.json` is the make running now: its steps in order, the one running and since when,
+  the steps already visited and which of them re-ran, and how long each took last time (from
+  `metrics/`). `history/events.jsonl` has a line per make start, step done, and make done, failed or
+  stopped. A make whose process is gone reads as stopped.
+
+On the review page, **Project** shows each video as a card: its live state (making, with the
+step; queued; or idle), its versions as buttons (press one to play that version in place), and
+when and why each was made. It polls `/api/project` every few seconds while a make runs and never
+replaces a video that's playing. **All projects, live** opens `/projects`: every work folder in
+the studio folder, the ones being made first, each with its videos, and a button that opens that
+project's own review page (starting its server in the background if it isn't running). Both
+need the page's token like everything else; `/projects` only reads files under the studio folder,
+and only poster frames recorded in a project's `history/versions.json`.

@@ -140,7 +140,11 @@ class Renderer:
             _log(self.w, "rendering the latest decisions in the background")
             fd = os.open(self.w / "review" / "make.log", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
             with os.fdopen(fd, "ab") as fh:
-                env = {**os.environ, "STUDIO_FROM_REVIEW": "1"}
+                env = {
+                    **os.environ,
+                    "STUDIO_FROM_REVIEW": "1",
+                    "STUDIO_MAKE_REASON": "your decisions on the review page",
+                }
                 self._proc = subprocess.Popen(
                     self.argv,
                     stdin=subprocess.DEVNULL,

@@ -104,15 +104,20 @@ def cmd_make(a) -> None:
     if a.until:
         order = order[: order.index(a.until) + 1]
     force = set((a.force or "").split(",")) - {""}
-    from . import auto_make
+    from . import auto_make, history
 
+    reason = a.reason or os.environ.get("STUDIO_MAKE_REASON") or ""
     with auto_make.make_lock(w, say=lambda s: print(s, flush=True)):  # one make per folder at a time
-        decisions.sync_privacy(w)  # the render reads privacy/decisions.json
-        results = []
-        for name in order:
-            m = steps.run_isolated(w, name, force=name in force or "all" in force)
-            if m:
-                results.append(m)
+        # history/live.json says what's being made right now; history/ keeps every version of every video
+        with history.recording(w, order, reason) as live:
+            decisions.sync_privacy(w)  # the render reads privacy/decisions.json
+            results = []
+            for name in order:
+                live.step_start(name)
+                m = steps.run_isolated(w, name, force=name in force or "all" in force)
+                live.step_end(name, ran=bool(m), seconds=(m or {}).get("wall_seconds"))
+                if m:
+                    results.append(m)
     _print_metrics(w, order)
     from .review_page import summary, try_write_static
 
@@ -533,6 +538,10 @@ def main(argv: list[str] | None = None) -> None:
         "--runner",
         choices=runner.RUNNERS,
         help="where face-copy (LivePortrait) animation runs: here (default) or a remote GPU worker (docs/cloud.md)",
+    )
+    s.add_argument(
+        "--reason",
+        help="why this make runs, in a few words; shown beside the new versions in the project history",
     )
     s.set_defaults(fn=cmd_make)
 

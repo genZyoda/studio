@@ -255,6 +255,29 @@ details.raw .bh{margin:14px 0}
 .cutc textarea{width:100%;font:inherit;font-size:13px;border:1px solid #ffffff2a;border-radius:10px;padding:8px 10px;background:#0a0b0f;color:var(--fg);resize:vertical;min-height:60px}
 /* comments */
 .b-com{background:#0d1a2e}
+/* ---------------------------------------------------------------- the project: every video, its versions, what's being made */
+.b-proj{background:#08231f}
+.b-proj .bh a{font-size:13px;font-weight:800;text-decoration:none;background:var(--edit);color:var(--ink);padding:7px 12px;border-radius:10px}
+.pmake{display:flex;gap:12px;align-items:center;flex-wrap:wrap;background:#0a0b0f66;border:1px solid #14c8a840;border-radius:14px;padding:12px 14px;margin-bottom:18px;font-size:14px}
+.pmake .dot{width:10px;height:10px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 0 #38d97a99;animation:pulse 1.6s infinite}
+.pmake.idle .dot{background:var(--mut);animation:none}.pmake.failed .dot,.pmake.stopped .dot{background:var(--privacy);animation:none}
+@keyframes pulse{70%{box-shadow:0 0 0 9px #38d97a00}100%{box-shadow:0 0 0 0 #38d97a00}}
+.psteps{display:flex;gap:3px;flex-wrap:wrap}.psteps i{font-style:normal;font-size:11px;font-weight:700;padding:2px 7px;border-radius:99px;background:#ffffff14;color:var(--mut)}
+.psteps i.ran{background:#14c8a833;color:var(--fg)}.psteps i.cur{background:var(--ok);color:var(--ink)}.psteps i.skip{opacity:.55}
+.pbar{height:4px;border-radius:9px;background:#ffffff1a;overflow:hidden;width:160px}.pbar b{display:block;height:100%;background:var(--ok);transition:width 1s linear}
+.pgridv{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:14px}
+.pv{background:#0a0b0f80;border:1px solid #ffffff14;border-radius:16px;padding:12px;display:flex;flex-direction:column;gap:10px;min-width:0}
+.pv.making{border-color:var(--ok);box-shadow:0 0 0 1px var(--ok),0 0 30px #38d97a30}
+.pv h3{margin:0;font-size:15px;display:flex;gap:8px;align-items:center;min-width:0}.pv h3 span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pv .kind{font-size:10.5px;font-weight:800;letter-spacing:.07em;text-transform:uppercase;padding:2px 7px;border-radius:6px;background:var(--clip);color:#fff;flex:none}
+.pv .kind.long{background:var(--edit);color:var(--ink)}
+.pv .st{margin-left:auto;font-size:11.5px;font-weight:800;flex:none;color:var(--mut)}.pv .st.making{color:var(--ok)}.pv .st.queued{color:var(--flags)}
+.pv .ppic{aspect-ratio:16/9;border-radius:10px;background:#000 center/cover no-repeat;overflow:hidden;display:grid;place-items:center;color:var(--mut);font-size:12.5px}
+.pv .ppic img,.pv .ppic video{width:100%;height:100%;object-fit:contain;background:#000}
+.vers{display:flex;gap:5px;flex-wrap:wrap}
+.vers button{font-size:11.5px;padding:4px 8px;border-radius:8px;background:#ffffff14}.vers button.on{background:var(--edit);color:var(--ink)}.vers button.pruned{opacity:.5}
+.vmeta{font-size:12.5px;color:var(--mut);line-height:1.4}
+.pevents{margin-top:20px;font-size:12.5px;color:var(--mut);display:grid;gap:3px;max-height:180px;overflow:auto}
 .clist{display:flex;flex-direction:column;gap:10px;max-width:900px}
 .creq{background:var(--deck2);border-radius:14px;padding:10px 13px;font-size:14px;border-left:4px solid var(--edit)}
 .creq.s-picked_up{border-left-color:var(--listen)}.creq.s-done{border-left-color:var(--ok);opacity:.85}
@@ -317,6 +340,7 @@ footer button{background:var(--deck2)}
   <div class="tl" id="tl"></div>
   <aside class="queue" id="queue"></aside>
 </section>
+<section class="band b-proj" id="project"></section>
 <section class="band b-priv" id="privacy"><div class="bh"><h2>Privacy flags</h2><p id="privSub"></p></div>
 <div id="groups"></div>
 <details class="raw" id="rawbox"><summary>Every sighting, and the original recording</summary>
@@ -783,18 +807,54 @@ function renderFooter(){const f=$('footer');f.textContent='';const m=D.metrics;
   if(D.outputs.length)f.append(h('div',{class:'paths'},h('div',{style:'margin-top:6px'},h('b',{style:'color:var(--fg)'},'Files')),D.outputs.map(o=>h('div',{class:'row',style:'margin-top:4px'},h('span',{class:'mono grow'},o),copyBtn(o,'Copy path')))))}
 /* ------------------------------------------------------------------ nav, pointer glow and all */
 function renderNav(){const n=$('nav');n.textContent='';
-  for(const [id,label,col] of [['needs','Needs you','#fff'],['privacy','Privacy flags','var(--privacy)'],['clips','Clips','var(--clip)'],['thumbs','Thumbnails','var(--thumb)'],['kit','Upload kit','var(--kit)'],['cuts','Cuts','#9aa0b4'],['comments','Comments','var(--listen)'],['edits','Edit','var(--edit)']]){
+  for(const [id,label,col] of [['needs','Needs you','#fff'],['project','Project','var(--edit)'],['privacy','Privacy flags','var(--privacy)'],['clips','Clips','var(--clip)'],['thumbs','Thumbnails','var(--thumb)'],['kit','Upload kit','var(--kit)'],['cuts','Cuts','#9aa0b4'],['comments','Comments','var(--listen)'],['edits','Edit','var(--edit)']]){
     if(id==='privacy'&&!G().length&&!D.privacy)continue;n.append(h('a',{href:'#'+id},h('i',{style:'background:'+col}),label,id==='needs'?h('b',{'data-count':'needs'}):''))}}
 if(!reduced){let raf=0;const bay=$('needs');bay.addEventListener('pointermove',e=>{if(raf)return;raf=requestAnimationFrame(()=>{raf=0;const r=bay.getBoundingClientRect();bay.style.setProperty('--mx',(e.clientX-r.left)+'px');bay.style.setProperty('--my',(e.clientY-r.top)+'px')})})}
 function renderVbar(){const b=$('vbar');b.textContent='';if(!D.video.exists)return;
   b.append(h('button',{id:'cbtn',type:'button',disabled:ro,onclick:()=>{V.pause();openComposer(mainCtx())}},'💬 Comment at '+fmt(V.currentTime||0)),h('span',{},'press ',h('kbd',{},'C'),' while it plays, or double-click the timeline'))}
-function renderAll(){renderQueue();renderBanners();renderTimeline();renderGroups();renderEdits();renderClips();renderThumbs();renderKit();renderCuts();renderComments();renderFlags();renderDrawer()}
+/* ------------------------------------------------------------------ the project: every video made from this recording */
+let P=D.project||null,pPick={};
+const P_KIND={long:'Long cut',clip:'Clip'};
+const histUrl=(vid,v,vert)=>'/media/history?video='+encodeURIComponent(vid)+'&v='+v+(vert?'&shape=9x16':'');
+const ago=s=>{if(!s)return'';const d=(Date.now()-Date.parse(s.replace(/([+-]\d\d)(\d\d)$/,'$1:$2')))/1000;if(isNaN(d))return s;if(d<60)return'just now';if(d<3600)return Math.round(d/60)+' min ago';if(d<86400)return Math.round(d/3600)+' h ago';return Math.round(d/86400)+' d ago'};
+function renderProject(){const s=$('project');if(!s)return;s.textContent='';
+  if(!P){s.style.display='none';return}s.style.display='';
+  const n=P.videos.length,nv=P.videos.reduce((a,v)=>a+v.versions.length,0);
+  s.append(h('div',{class:'bh'},h('h2',{},'Project'),h('p',{},n+' video'+(n===1?'':'s')+' made from this recording · '+nv+' version'+(nv===1?'':'s')+' in history'),h('span',{class:'grow'}),served?h('a',{href:api('/projects')},'All projects, live →'):''));
+  const m=P.make;
+  if(m){const st=m.status||'idle';const box=h('div',{class:'pmake '+(st==='running'?'':st==='done'?'idle':st)},h('i',{class:'dot'}));
+    if(st==='running'){const cur=m.current;box.append(h('b',{},'Making now'),h('span',{},cur?'· '+cur:'· starting'),m.reason?h('span',{class:'muted'},'· '+m.reason):'');
+      if(cur&&m.step_estimate){const pc=Math.min(97,100*(m.step_elapsed||0)/m.step_estimate);box.append(h('div',{class:'pbar',title:'about '+Math.round(m.step_estimate)+' s last time'},h('b',{style:'width:'+pc+'%'})))}
+      box.append(h('span',{class:'muted'},fmt(m.elapsed)+' so far'))}
+    else box.append(h('b',{},st==='done'?'Last make finished':st==='failed'?'Last make failed':'Last make stopped'),h('span',{class:'muted'},ago(m.finished||m.started)),m.error?h('span',{class:'muted'},'· '+m.error):'');
+    const ps=h('div',{class:'psteps'});for(const x of m.order||[]){const ran=(m.ran||[]).includes(x),vis=(m.visited||[]).includes(x);ps.append(h('i',{class:x===m.current&&st==='running'?'cur':ran?'ran':vis?'skip':'',title:ran?'re-ran':vis?'already up to date':'still to do'},x))}
+    box.append(ps);s.append(box)}
+  const g=h('div',{class:'pgridv'});
+  for(const v of P.videos){const lv=v.live||{state:'idle'};const vs=v.versions;const pick=pPick[v.id]!=null?vs.find(e=>e.v===pPick[v.id]):null;
+    const el=h('div',{class:'pv'+(lv.state==='making'?' making':'')});
+    el.append(h('h3',{},h('i',{class:'kind'+(v.kind==='long'?' long':'')},P_KIND[v.kind]||v.kind),h('span',{title:v.title},v.title),
+      h('em',{class:'st '+lv.state},lv.state==='making'?'● making ('+lv.step+')':lv.state==='queued'?'queued':v.gone?'dropped':v.exists?'':'not made yet')));
+    const pic=h('div',{class:'ppic'});const last=vs.length?vs[vs.length-1]:null;
+    if(pick&&pick.files&&pick.files.length&&served){const vert=v.kind==='clip'&&pick.files.some(f=>f.includes('-9x16'));const vid=h('video',{controls:true,autoplay:true,playsinline:true,preload:'metadata',src:histUrl(v.id,pick.v,false)});pic.append(vid);
+      if(vert)el._vert=h('a',{href:api(histUrl(v.id,pick.v,true)),target:'_blank',rel:'noopener',class:'muted',style:'font-size:12.5px'},'Open the phone (9:16) cut of v'+pick.v+' ↗')}
+    else{const poster=(last&&last.poster)?'/history-poster?video='+encodeURIComponent(v.id)+'&v='+last.v:null;if(poster&&served)pic.append(img(poster,v.title));else pic.append(v.exists?'Made':'Not made yet')}
+    el.append(pic);if(el._vert)el.append(el._vert);
+    if(vs.length){const row=h('div',{class:'vers',role:'group','aria-label':'Versions of '+v.title});
+      for(const e of vs)row.append(h('button',{type:'button',class:(pick&&pick.v===e.v?'on':'')+(e.pruned?' pruned':''),disabled:!served||e.pruned,title:e.pruned?'not kept (only the newest are)':'play v'+e.v,onclick:()=>{pPick[v.id]=pPick[v.id]===e.v?null:e.v;renderProject()}},'v'+e.v+(e===last?' · latest':'')));
+      el.append(row);const e=pick||last;
+      el.append(h('div',{class:'vmeta'},'v'+e.v+' · made '+ago(e.at)+(e.seconds?' · '+fmt(e.seconds):'')+(e.reason?' · '+e.reason:'')+(e.reran&&e.reran.length?' · re-ran '+e.reran.join(', '):'')))}
+    else el.append(h('div',{class:'vmeta'},'No versions yet: the first is kept when it’s made.'));
+    g.append(el)}
+  s.append(g);
+  if(P.events&&P.events.length){const ev=h('div',{class:'pevents'});for(const e of P.events.slice().reverse().slice(0,14))ev.append(h('div',{},ago(e.at)+' · '+e.event.replace('-',' ')+(e.step?' '+e.step:'')+(e.seconds?' ('+Math.round(e.seconds)+' s)':'')+(e.reason?' · '+e.reason:'')));s.append(ev)}}
+function pollProject(){if(!served)return;fetch(api('/api/project')).then(r=>r.ok?r.json():null).then(j=>{if(!j)return;const playing=[...document.querySelectorAll('#project video')].some(x=>!x.paused);P=j;if(!playing)renderProject()}).catch(()=>{}).finally(()=>setTimeout(pollProject,P&&P.make&&P.make.status==='running'?2500:12000))}
+function renderAll(){renderProject();renderQueue();renderBanners();renderTimeline();renderGroups();renderEdits();renderClips();renderThumbs();renderKit();renderCuts();renderComments();renderFlags();renderDrawer()}
 $('title').textContent=D.title;document.title='Review · '+D.title;
 if(!D.privacy){$('rawbox').style.display='none';if(!G().length)$('privacy').style.display='none'}else if(D.privacy.screen_exists){S.src=screenUrl();
   /* open on the first flag still to review, boxed, instead of a black first frame */
   S.addEventListener('loadedmetadata',()=>{const f=pendingFlags()[0];if(f&&S.currentTime===0&&!drawing){S.currentTime=f.t0+0.4;S.addEventListener('seeked',()=>showBox(f.box),{once:true})}},{once:true})}else{$('pstage').append(h('div',{class:'empty'},'The original recording is not on this Mac.'))}
 if(ro)status('Read-only');
-renderNav();renderFooter();renderVbar();renderAll();
+renderNav();renderFooter();renderVbar();renderAll();pollProject();
 
 if(served){
   /* the decisions on disk, unless the owner has already clicked something (that newer choice wins) */
