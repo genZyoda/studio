@@ -30,8 +30,12 @@ register(
         summary="fetch Cap's own transcript, summary and chapters for a shared recording",
         run=_run,
         inputs=cap.meta_files,
+        optional_inputs=cap.offsets_file,  # an edited offset moves every time
         outputs=lambda w: [w / "cap" / "cap.json"],
-        params=lambda w: {"v": cap.VERSION, "links": [cap.share_link(t["dir"]) for t in cap.takes(w)]},
+        params=lambda w: {
+            "v": cap.VERSION,
+            "takes": [[cap.share_link(t["dir"]), t["offset"], t["duration"]] for t in cap.takes(w)],
+        },
         heavy=False,
         need_gb=0.0,
         enabled=lambda w: bool(cap.takes(w)),

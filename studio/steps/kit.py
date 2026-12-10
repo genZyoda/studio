@@ -20,7 +20,8 @@ from .render import _settings as render_settings
 def chapters(w: Work, tl: dict) -> list[tuple[float, str]]:
     out = []
     # Cap's own chapters are the first draft when the plan has none.
-    for c in w.plan.get("chapters") or cap.chapters(w):
+    planned = w.plan.get("chapters")
+    for c in planned if planned is not None else cap.chapters(w):
         if "program_time" in c:
             p = float(c["program_time"])
         elif c.get("card"):

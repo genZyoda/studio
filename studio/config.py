@@ -116,6 +116,7 @@ class UserSettings:
     review_idle_hours: float | None = None  # hours a review server waits with no page open (0: forever)
     taste_db: str | None = None  # the D1 database (its name) that keeps the owner's taste dataset
     taste_wrangler: str | None = None  # the wrangler binary, when it isn't on PATH
+    taste_account: str | None = None  # the Cloudflare account id, when the sign-in has more than one
 
 
 def user_settings() -> UserSettings:
@@ -166,9 +167,13 @@ def user_settings() -> UserSettings:
     twr = doc.get("taste_wrangler")
     if twr is not None and not (isinstance(twr, str) and twr.strip()):
         raise SystemExit(f"{path}: taste_wrangler must be the path to wrangler")
+    tac = doc.get("taste_account")
+    if tac is not None and not (isinstance(tac, str) and re.fullmatch(r"[0-9a-f]{32}", tac)):
+        raise SystemExit(f"{path}: taste_account must be a Cloudflare account id (32 hex characters)")
     return UserSettings(
         taste_db=tdb,
         taste_wrangler=twr,
+        taste_account=tac,
         review_idle_hours=float(idle) if idle is not None else None,
         default_presenter=presenter,
         default_mascot=mascot,

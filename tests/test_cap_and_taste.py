@@ -142,7 +142,7 @@ def fake_db(tmp_path, monkeypatch):
         f"""#!{__import__("sys").executable}
 import sqlite3, sys, json, os
 args = sys.argv[1:]
-open({str(calls)!r}, "a").write(" ".join(a if not a.endswith(".sql") else "<file>" for a in args) + "\\n")
+open({str(calls)!r}, "a").write(" ".join(a if not a.endswith(".sql") else "<file>" for a in args) + " logs=" + os.environ.get("WRANGLER_WRITE_LOGS", "unset") + "\\n")
 if os.environ.get("FAKE_OFFLINE"):
     print("fetch failed", file=sys.stderr); sys.exit(1)
 con = sqlite3.connect({str(db)!r})
@@ -224,6 +224,9 @@ def test_sync_upserts_with_stable_ids_and_deletes_what_was_taken_back(tmp_path, 
     for p in (taste.home(), taste.home() / "queue.jsonl", taste.home() / "state"):
         assert stat.S_IMODE(os.stat(p).st_mode) in (0o700, 0o600)
     assert "--remote" in calls.read_text() and "studio-taste-test" in calls.read_text()
+    assert (
+        "logs=unset" not in calls.read_text() and "logs=false" in calls.read_text()
+    )  # never wrangler's own logs
 
 
 def test_offline_writes_wait_in_the_queue(tmp_path, fake_db, monkeypatch):
@@ -283,3 +286,87 @@ def test_taste_settings_are_checked(tmp_path, monkeypatch, text):
     monkeypatch.setenv("STUDIO_CONFIG", str(cfg))
     with pytest.raises(SystemExit, match="taste_"):
         config.user_settings()
+
+
+def test_spoken_private_terms_are_redacted_and_masks_left_out(tmp_path, fake_db, monkeypatch):
+    db, _ = fake_db
+    terms = tmp_path / "terms.txt"
+    terms.write_text("zebracorn\n")
+    monkeypatch.setenv("STUDIO_PRIVATE_TERMS", str(terms))
+    w = _taste_work(tmp_path)
+    write_json(
+        w / "transcript" / "words.json",
+        {"segments": [{"words": [{"start": 10.2, "end": 10.6, "word": " zebracorn"}, {"start": 11, "end": 11.3, "word": " again"}]}]},
+    )  # fmt: skip
+    flag = {"id": "f1", "kind": "private term", "label": "private term 1", "masked": "ze•••• (9 chars)",
+            "severity": "review", "t0": 10, "t1": 11, "box": [0, 0, 10, 10], "frame": "1.jpg", "samples": 1}  # fmt: skip
+    write_json(w / "privacy" / "flags.json", {"version": 1, "screen_size": [1280, 720], "flags": [flag]})
+    taste.sync(w)
+    dump = "\n".join(str(r) for r in sqlite3.connect(db).execute("SELECT * FROM proposals"))
+    assert "zebracorn" not in dump and "ze••••" not in dump and "[private" in dump
+
+
+def test_full_resync_recovers_a_database_missing_rows(tmp_path, fake_db):
+    db, _ = fake_db
+    w = _taste_work(tmp_path)
+    taste.sync(w)
+    db.unlink()  # a new or restored database: the local state thinks everything was sent
+    owner_requests.add(w, {"text": "a new comment", "item": "clip:hook"})
+    r = taste.sync(w)
+    assert r["error"] and taste.pending() > 0  # the comment's proposal and video aren't there
+    r = taste.sync(w, full=True)
+    assert r["error"] is None and taste.pending() == 0
+    assert sqlite3.connect(db).execute("SELECT COUNT(*) FROM decisions").fetchone() == (1,)
+
+
+def test_a_finished_comment_pruned_for_size_stays_and_a_cut_short_line_loses_nothing(tmp_path, fake_db):
+    db, _ = fake_db
+    w = _taste_work(tmp_path)
+    r = owner_requests.add(w, {"text": "tighter", "item": "clip:hook"})
+    owner_requests.mark_done(w, [r["id"]], "trimmed it")
+    taste.sync(w)
+    doc = json.loads((w / "review" / "requests.json").read_text())
+    doc["requests"] = []  # pruned (not removed on purpose)
+    (w / "review" / "requests.json").write_text(json.dumps(doc))
+    with open(taste.home() / "queue.jsonl", "a") as fh:
+        fh.write('{"op": "upsert", "tab')  # a crash mid-line
+    owner_requests.add(w, {"text": "and louder", "item": "video"})
+    taste.sync(w)
+    con = sqlite3.connect(db)
+    assert sorted(c for (c,) in con.execute("SELECT comment FROM decisions")) == ["and louder", "tighter"]
+    assert con.execute("SELECT COUNT(*) FROM outcomes").fetchone() == (1,)
+
+
+def test_cap_never_breaks_and_only_talks_to_cap(tmp_path):
+    import http.client
+
+    a = _take(tmp_path, "one.cap", "https://cap.so/s/abcdef123")
+    w = _work(tmp_path, {"edit": _plan()})
+    write_json(w / "source.json", {**w.source, "origin": str(a)})
+
+    def broken(url):
+        raise http.client.IncompleteRead(b"")
+
+    assert cap.fetch(w, broken)["takes"][0]["reason"].startswith("couldn't reach Cap")
+    assert cap.offline(w)
+    for bad in ("http://cap.so/s/abcdef", "https://evil.example/x", "file:///etc/passwd"):
+        with pytest.raises(urllib.error.URLError):
+            cap._get(bad)
+    # A summary row right after another text row (no newline between them) is still found.
+    flight = '2:{"metadata":{"summary":"$40"}}\n3f:T3,abc40:T5,hello'
+    html = (
+        '<video src="https://v.cap.so/ownerAAAA1/videoBBBB2/r.mp4"></video>'
+        f"<script>self.__next_f.push([1,{json.dumps(flight)}])</script>"
+    )
+    assert cap.parse_share(html)["summary"] == "hello"
+
+
+def test_caps_words_in_the_kit_are_redacted(tmp_path, monkeypatch):
+    terms = tmp_path / "terms.txt"
+    terms.write_text("made-up\n")
+    monkeypatch.setenv("STUDIO_PRIVATE_TERMS", str(terms))
+    a = _take(tmp_path, "one.cap", "https://cap.so/s/abcdef123")
+    w = _work(tmp_path, {"edit": _plan()})
+    write_json(w / "source.json", {**w.source, "origin": str(a)})
+    cap.fetch(w, lambda u: VTT if u.endswith(".vtt") else _share_page())
+    assert "made-up" not in cap.description(w).lower()
