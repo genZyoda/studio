@@ -1,5 +1,5 @@
 """Frame stills for the review page: one picture per chapter, check and clip, cut from the files on
-this Mac with ffmpeg and cached in review/stills/.
+this machine with ffmpeg and cached in review/stills/.
 
 A still's file name hashes what it was cut from (the file's path, size and modification time) and
 the moment, so a re-render gets new pictures and an unchanged video reuses the old ones. Stills

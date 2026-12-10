@@ -10,6 +10,7 @@ import http.client
 import json
 import os
 import subprocess
+import sys
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -29,9 +30,17 @@ class RemoteError(Exception):
 
 
 def _keychain(service: str) -> str | None:
+    """A secret from the OS keychain: the macOS Keychain (`security`), or the Secret Service on
+    Linux (`secret-tool lookup service <name>`). Windows: use the environment variables."""
+    if sys.platform == "darwin":
+        cmd = ["security", "find-generic-password", "-s", service, "-w"]
+    elif sys.platform.startswith("linux"):
+        cmd = ["secret-tool", "lookup", "service", service]
+    else:
+        return None
     try:
         result = subprocess.run(
-            ["security", "find-generic-password", "-s", service, "-w"],
+            cmd,
             capture_output=True,
             text=True,
             timeout=10,
@@ -56,7 +65,7 @@ class RemoteConfig:
     def load(
         cls, env: Mapping[str, str] | None = None, keychain: Callable[[str], str | None] = _keychain
     ) -> RemoteConfig:
-        """Endpoint and token from the environment, else the macOS Keychain. Never from repo files."""
+        """Endpoint and token from the environment, else the OS keychain. Never from repo files."""
         env = os.environ if env is None else env
         url = env.get("STUDIO_REMOTE_URL") or keychain(KEYCHAIN_SERVICE_URL)
         token = env.get("STUDIO_REMOTE_TOKEN") or keychain(KEYCHAIN_SERVICE_TOKEN)
@@ -65,7 +74,7 @@ class RemoteConfig:
             raise RemoteError(
                 "--runner remote needs "
                 + " and ".join(missing)
-                + f" (environment, or Keychain items {KEYCHAIN_SERVICE_URL} / {KEYCHAIN_SERVICE_TOKEN})"
+                + f" (environment, or keychain items {KEYCHAIN_SERVICE_URL} / {KEYCHAIN_SERVICE_TOKEN})"
             )
         return cls(url=url, token=token)
 

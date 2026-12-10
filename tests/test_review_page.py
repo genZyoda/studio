@@ -5,18 +5,17 @@ from __future__ import annotations
 import http.client
 import json
 import re
-import subprocess
 import threading
 import time
 
 import pytest
 
-from studio import config, decisions, steps
+from studio import decisions, steps
 from studio.review_page import PAGE, build, open_items, page_html, summary, write_static
 from studio.steps.prep import describe_files, init_work
 from studio.workdir import Work, read_json, write_json
 
-from .conftest import fake_words
+from .conftest import fake_words, has_h264
 
 
 def _work(tmp_path, plans: dict | None = None) -> Work:
@@ -321,19 +320,9 @@ def test_plan_check_validates_checks_and_reports_review_choices(tmp_path, capsys
     assert "checks[0]: needs source_in" in capsys.readouterr().out
 
 
-def _has_videotoolbox() -> bool:
-    try:
-        out = subprocess.run(
-            [config.tools().ffmpeg, "-hide_banner", "-encoders"], capture_output=True, text=True
-        )
-    except (OSError, SystemExit):
-        return False
-    return "h264_videotoolbox" in out.stdout
-
-
 def test_make_respects_a_dropped_clip_and_the_chosen_thumbnail(recording, studio_root):
-    if not _has_videotoolbox():
-        pytest.skip("needs ffmpeg with VideoToolbox (macOS)")
+    if not has_h264():
+        pytest.skip("needs ffmpeg with an H.264 encoder")
     w = Work(studio_root / "picks")
     init_work(w, describe_files(recording["screen"], recording["camera"], recording["mic"], name="picks"))
     write_json(

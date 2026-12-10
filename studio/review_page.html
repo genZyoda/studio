@@ -787,7 +787,7 @@ function renderAll(){renderQueue();renderBanners();renderTimeline();renderGroups
 $('title').textContent=D.title;document.title='Review · '+D.title;
 if(!D.privacy){$('rawbox').style.display='none';if(!G().length)$('privacy').style.display='none'}else if(D.privacy.screen_exists){S.src=screenUrl();
   /* open on the first flag still to review, boxed, instead of a black first frame */
-  S.addEventListener('loadedmetadata',()=>{const f=pendingFlags()[0];if(f&&S.currentTime===0&&!drawing){S.currentTime=f.t0+0.4;S.addEventListener('seeked',()=>showBox(f.box),{once:true})}},{once:true})}else{$('pstage').append(h('div',{class:'empty'},'The original recording is not on this Mac.'))}
+  S.addEventListener('loadedmetadata',()=>{const f=pendingFlags()[0];if(f&&S.currentTime===0&&!drawing){S.currentTime=f.t0+0.4;S.addEventListener('seeked',()=>showBox(f.box),{once:true})}},{once:true})}else{$('pstage').append(h('div',{class:'empty'},'The original recording is not on this computer.'))}
 if(ro)status('Read-only');
 renderNav();renderFooter();renderVbar();renderAll();
 

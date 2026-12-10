@@ -2,7 +2,7 @@
 
 `studio` is a chain of steps. Each step reads files from a recording's work folder and writes
 files back into it. There is no hidden state: no database, no daemon, no global cache. That is
-what lets a step run on this Mac or on a cloud runner unchanged: ship its inputs, run it, ship
+what lets a step run on this machine or on a cloud runner unchanged: ship its inputs, run it, ship
 its outputs back.
 
 ```
@@ -94,8 +94,9 @@ run picks up at the next piece and a changed cut only redoes the pieces that cha
 
 ## Metrics
 
-`studio make` runs each step in its own process under `/usr/bin/time -l`, and each tool a step
-starts under `/usr/bin/time -l` as well. `metrics/<step>.json` records wall time, the largest
-tool's peak memory footprint (on Apple silicon this includes GPU memory), the step process's
-own peak, and macOS's free-memory percentage before and after. `studio metrics <workdir>`
+`studio make` runs each step in its own process, and on macOS it and each tool a step starts run
+under `/usr/bin/time -l`. `metrics/<step>.json` records wall time, the largest tool's peak memory
+footprint (macOS only; on Apple silicon this includes GPU memory), the step process's own peak,
+and the free-memory percentage before and after (macOS's `memory_pressure` figure, elsewhere the
+available share of total memory). `studio metrics <workdir>`
 prints them as a table.

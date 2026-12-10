@@ -1,9 +1,9 @@
 """privacy-scan and privacy-report.
 
 privacy-scan samples the screen recording (2 fps, reduced to 1280 px wide, keeping only frames
-that changed since the last kept one, plus one every 10 s), reads each frame's text with macOS
-Vision OCR and flags private information. Only hits are stored (masked), never the OCR text,
-and frames with no hits are deleted straight away.
+that changed since the last kept one, plus one every 10 s), reads each frame's text with OCR (macOS
+Vision, else Tesseract; see ocr.py) and flags private information. Only hits are stored (masked),
+never the OCR text, and frames with no hits are deleted straight away.
 
 privacy-report turns the flags into a local HTML page; `studio review` serves it so the
 owner's choices are saved to privacy/decisions.json, which the render reads.
@@ -16,7 +16,7 @@ import re
 import sys
 from pathlib import Path
 
-from .. import config, heavy, media
+from .. import config, heavy, media, ocr
 from ..privacy import build_flags
 from ..privacy_rules import Rules, line_severity
 from ..workdir import Work, fingerprint, read_json, write_json
@@ -133,19 +133,14 @@ def _extract_frames(w: Work, p: dict) -> list[dict]:
 
 
 def _ocr(path: Path, level: str) -> list[tuple[str, float, list[float]]]:
-    from ocrmac import ocrmac  # macOS only
-
-    try:
-        import objc
-
-        with objc.autorelease_pool():
-            return ocrmac.OCR(str(path), recognition_level=level, language_preference=["en-US"]).recognize()
-    except ImportError:
-        return ocrmac.OCR(str(path), recognition_level=level).recognize()
+    """Lines of text on a frame, Vision-shaped (see ocr.py: Vision on macOS, else Tesseract)."""
+    return ocr.recognize(path, level)
 
 
 def _scan(w: Work) -> None:
     p = _params(w)
+    if not ocr.available():
+        raise SystemExit("privacy-scan: " + ocr.INSTALL_HINT)
     _reset_if_stale(w, _cache_key(w, p))
     frames = _extract_frames(w, p)
     sw, sh = w.source["screen_size"]

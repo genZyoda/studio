@@ -6,7 +6,6 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -16,9 +15,9 @@ from studio.steps.timeline_step import program_with_cuts
 from studio.timeline import Tighten, Word, build_timeline
 from studio.workdir import Work, read_json, write_json
 
-from .conftest import FAKE_EMAIL, FAKE_KEY, fake_words
+from .conftest import FAKE_EMAIL, FAKE_KEY, FFMPEG, fake_words
 
-FF = config.tools().ffmpeg if shutil.which("ffmpeg") else ""
+FF = FFMPEG or ""
 
 
 def _words(spec: list[tuple[float, str]]) -> list[Word]:
@@ -326,7 +325,7 @@ def test_the_bubble_is_the_mascot_else_the_camera(tmp_path, monkeypatch):
     assert mascot_name(w) is None
 
 
-@pytest.mark.skipif(sys.platform != "darwin" or not FF, reason="render decodes with VideoToolbox")
+@pytest.mark.skipif(not FF, reason="needs ffmpeg")
 def test_the_camera_is_cut_on_the_same_frames_as_the_screen(tmp_path):
     from studio.steps.render import build_graph
 

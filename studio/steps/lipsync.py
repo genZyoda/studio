@@ -174,9 +174,9 @@ def cues_for(w: Work, st: dict, tl: dict, parts: set[str] | None) -> list[tuple[
     t = config.tools()
     if not t.rhubarb:
         raise SystemExit(
-            "mascot (lipsync) needs Rhubarb Lip Sync: download it from "
-            "https://github.com/DanielSWolf/rhubarb-lip-sync/releases into ~/tools/rhubarb, "
-            "or set STUDIO_RHUBARB"
+            "mascot (lipsync) needs Rhubarb Lip Sync: download the build for your OS (macOS, Linux "
+            "or Windows) from https://github.com/DanielSWolf/rhubarb-lip-sync/releases and unpack it "
+            f"into {config.tools_dir() / 'rhubarb'}, put it on PATH, or set STUDIO_RHUBARB"
         )
     words = program_words(tl, words_from_whisper(read_json(w / "transcript" / "words.json")))
     spans = mascot_spans(tl, parts)

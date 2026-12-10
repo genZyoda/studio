@@ -7,7 +7,8 @@ page keeps streaming the version it loaded (review.py pins it by file descriptor
 version is loaded only when the owner presses for it, at the same moment in the video.
 
 One make per work folder at a time, whoever starts it (this server, an agent, a terminal):
-`make_lock` is an flock held for the whole make, so `running()` also sees an agent's make.
+`make_lock` is a file lock (platforms.lock) held for the whole make, so `running()` also sees an
+agent's make.
 Decisions saved during a render start another one when it ends. Output goes to review/make.log
 (owner-only). STUDIO_NO_AUTO_MAKE=1 turns it off (tests set it).
 """
@@ -15,7 +16,6 @@ Decisions saved during a render start another one when it ends. Output goes to r
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import os
 import subprocess
 import sys
@@ -23,6 +23,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 
+from . import platforms
 from .workdir import Work
 
 DEBOUNCE_S = 20.0
@@ -43,15 +44,12 @@ def make_lock(w: Work, say: Callable[[str], None] = lambda s: None) -> Iterator[
     """Held for a whole `studio make` of this folder; a second make waits for the first."""
     fd = os.open(_lock_path(w), os.O_WRONLY | os.O_CREAT, 0o600)
     try:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
+        if not platforms.lock(fd, blocking=False):
             say("[studio] make: another make of this folder is running; waiting for it")
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            platforms.lock(fd)
         yield
     finally:
-        with contextlib.suppress(OSError):
-            fcntl.flock(fd, fcntl.LOCK_UN)
+        platforms.unlock(fd)
         os.close(fd)
 
 
@@ -62,11 +60,9 @@ def running(w: Work) -> bool:
     except OSError:
         return False
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        return True
-    else:
-        fcntl.flock(fd, fcntl.LOCK_UN)
+        if not platforms.lock(fd, blocking=False):
+            return True
+        platforms.unlock(fd)
         return False
     finally:
         os.close(fd)
@@ -148,8 +144,8 @@ class Renderer:
                     stderr=subprocess.STDOUT,
                     cwd=str(self.w.path),
                     env=env,
-                    start_new_session=True,
                     close_fds=True,
+                    **platforms.detached(),
                 )
             proc = self._proc
 

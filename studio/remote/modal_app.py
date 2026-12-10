@@ -13,12 +13,13 @@ What it sets up, when deployed with `modal deploy studio/remote/modal_app.py`:
   deletes it; `sweep` runs every hour and removes any job older than a day); `studio-weights` holds LivePortrait's
   weights, so a cold start doesn't download them. Fill it once with
   `modal run studio/remote/modal_app.py::fetch_weights`.
-- One secret, `studio-remote`, with `STUDIO_REMOTE_TOKEN`: the bearer token the Mac uses.
+- One secret, `studio-remote`, with `STUDIO_REMOTE_TOKEN`: the bearer token the client uses.
 - `STUDIO_LIVEPORTRAIT_COMMIT` must be set to a LivePortrait commit when deploying, so the
   image is reproducible.
 
-Then, on the Mac, store the endpoint URL and the token in the Keychain (items
-`studio-remote-url` and `studio-remote-token`) and run `studio make --runner remote`.
+Then, on the machine running studio, set STUDIO_REMOTE_URL and STUDIO_REMOTE_TOKEN (or store them
+in the OS keychain as `studio-remote-url` and `studio-remote-token`) and run
+`studio make --runner remote`.
 """
 
 from __future__ import annotations

@@ -2,18 +2,22 @@
 
 Every path can be overridden with an environment variable, so the same steps run on another
 machine (or a cloud runner) without code changes. Nothing here is personal: defaults are
-generic locations under the user's home folder.
+generic locations under the user's home folder, chosen per OS in platforms.py.
 """
 
 from __future__ import annotations
 
+import functools
 import math
 import os
 import re
 import shutil
+import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+
+from . import platforms
 
 HOME = Path.home()
 
@@ -47,42 +51,147 @@ class Tools:
     rhubarb: str | None
 
 
+# Homebrew's ffmpeg-full (libass, drawtext, VideoToolbox): a fallback on macOS when the ffmpeg on
+# PATH is missing, since Homebrew doesn't link ffmpeg-full into PATH.
+HOMEBREW_FFMPEG = "/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg"
+
+
+def tools_dir() -> Path:
+    """Where the heavy tools' own environments live by default (STUDIO_TOOLS_DIR, else ~/tools)."""
+    return _env_path("STUDIO_TOOLS_DIR", HOME / "tools")
+
+
+def _whisper_python() -> str | None:
+    """STUDIO_WHISPER_PYTHON, else <tools>/video-venv, else this Python when it has a Whisper
+    backend installed (`pip install -e '.[whisper]'`)."""
+    found = _first_existing(
+        os.environ.get("STUDIO_WHISPER_PYTHON"), platforms.venv_python(tools_dir() / "video-venv")
+    )
+    if found:
+        return found
+    import importlib.util
+
+    if any(importlib.util.find_spec(m) for m in ("mlx_whisper", "faster_whisper")):
+        return sys.executable
+    return None
+
+
+# Filters studio's renders can't do without: burned-in captions (libass) and text on thumbnails
+# and cards (freetype).
+REQUIRED_FILTERS = ("subtitles", "drawtext")
+
+
+@functools.cache
+def ffmpeg_filters(ffmpeg: str) -> frozenset[str]:
+    """The filters an ffmpeg build has (empty if it can't be run)."""
+    try:
+        out = subprocess.run(
+            [ffmpeg, "-hide_banner", "-filters"], capture_output=True, text=True, timeout=30
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return frozenset()
+    names = set()
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) >= 3 and "->" in parts[2]:
+            names.add(parts[1])
+    return frozenset(names)
+
+
+def missing_filters(ffmpeg: str) -> list[str]:
+    have = ffmpeg_filters(ffmpeg)
+    return [f for f in REQUIRED_FILTERS if f not in have]
+
+
+@functools.cache
+def _pick_ffmpeg(env: str | None, on_path: str | None) -> str | None:
+    """STUDIO_FFMPEG as given; else the ffmpeg on PATH, unless it lacks a required filter and
+    Homebrew's ffmpeg-full (macOS) has them all."""
+    if env:
+        return _first_existing(env)
+    candidates = [c for c in (on_path, HOMEBREW_FFMPEG if platforms.is_macos() else None) if c]
+    existing = [c for c in candidates if Path(c).exists()]
+    for c in existing:
+        if not missing_filters(c):
+            return c
+    return existing[0] if existing else None
+
+
+@functools.cache
+def ffmpeg_major(ffmpeg: str) -> int | None:
+    """ffmpeg's major version (None for a git build like "N-118000-g..." or if it can't be run)."""
+    try:
+        out = subprocess.run([ffmpeg, "-hide_banner", "-version"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    m = re.match(r"ffmpeg version n?(\d+)\.", out.stdout)
+    return int(m.group(1)) if m else None
+
+
+def check_ffmpeg(ffmpeg: str | None = None) -> None:
+    """Stop with how to install a full ffmpeg when this one is older than 7 (renders read their
+    filter graph from a file with `-/filter_complex`) or lacks libass or drawtext."""
+    ffmpeg = ffmpeg or tools().ffmpeg
+    major = ffmpeg_major(ffmpeg)
+    if major is not None and major < 7:
+        raise SystemExit(
+            f"{ffmpeg} is ffmpeg {major}; studio needs ffmpeg 7 or newer. " + FFMPEG_INSTALL_HINT
+        )
+    if not ffmpeg_filters(ffmpeg):
+        return  # couldn't ask it: the first real command will say what's wrong
+    missing = missing_filters(ffmpeg)
+    if missing:
+        raise SystemExit(
+            f"{ffmpeg} lacks the ffmpeg filter(s) {', '.join(missing)} "
+            "(built without libass / freetype). " + FFMPEG_INSTALL_HINT
+        )
+
+
 def tools() -> Tools:
-    ffmpeg = _first_existing(
-        os.environ.get("STUDIO_FFMPEG"), "/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg", "ffmpeg"
-    )
+    ffmpeg = _pick_ffmpeg(os.environ.get("STUDIO_FFMPEG"), shutil.which("ffmpeg"))
     if not ffmpeg:
-        raise SystemExit("studio needs ffmpeg (with libass and drawtext): set STUDIO_FFMPEG")
+        raise SystemExit("studio needs ffmpeg (with libass and drawtext). " + FFMPEG_INSTALL_HINT)
     ffprobe = _first_existing(
-        os.environ.get("STUDIO_FFPROBE"), str(Path(ffmpeg).with_name("ffprobe")), "ffprobe"
+        os.environ.get("STUDIO_FFPROBE"),
+        str(Path(ffmpeg).with_name(platforms.exe("ffprobe"))),
+        "ffprobe",
     )
-    lp_dir = _env_path("STUDIO_LIVEPORTRAIT_DIR", HOME / "tools" / "LivePortrait")
+    lp_dir = _env_path("STUDIO_LIVEPORTRAIT_DIR", tools_dir() / "LivePortrait")
     return Tools(
         ffmpeg=ffmpeg,
         ffprobe=ffprobe or "ffprobe",
         auto_editor=_first_existing(os.environ.get("STUDIO_AUTO_EDITOR"), "auto-editor"),
-        whisper_python=_first_existing(
-            os.environ.get("STUDIO_WHISPER_PYTHON"), HOME / "tools" / "video-venv" / "bin" / "python"
-        ),
+        whisper_python=_whisper_python(),
         liveportrait_dir=lp_dir if lp_dir.exists() else None,
         liveportrait_python=_first_existing(
-            os.environ.get("STUDIO_LIVEPORTRAIT_PYTHON"), lp_dir / ".venv" / "bin" / "python"
+            os.environ.get("STUDIO_LIVEPORTRAIT_PYTHON"), platforms.venv_python(lp_dir / ".venv")
         ),
         rhubarb=_first_existing(
-            os.environ.get("STUDIO_RHUBARB"), HOME / "tools" / "rhubarb" / "rhubarb", "rhubarb"
+            os.environ.get("STUDIO_RHUBARB"),
+            tools_dir() / "rhubarb" / platforms.exe("rhubarb"),
+            "rhubarb",
         ),
     )
 
 
+FFMPEG_INSTALL_HINT = (
+    "Install a full build (macOS: `brew install ffmpeg-full`; "
+    "Debian/Ubuntu: `sudo apt install ffmpeg`; Fedora: `sudo dnf install ffmpeg` from RPM Fusion; "
+    "Windows: `winget install Gyan.FFmpeg` or `choco install ffmpeg-full`), "
+    "or point STUDIO_FFMPEG at one."
+)
+
+
 def studio_root() -> Path:
-    """Folder that holds one work folder per recording, plus the shared lock."""
-    return _env_path("STUDIO_ROOT", HOME / "Movies" / "studio")
+    """Folder that holds one work folder per recording, plus the shared lock: STUDIO_ROOT, else
+    <Videos>/studio (~/Movies/studio on macOS, ~/Videos/studio on Linux and Windows)."""
+    return _env_path("STUDIO_ROOT", platforms.default_studio_root(HOME))
 
 
 def lock_path() -> Path:
     """The one machine-wide heavy-step lock, shared by every studio root on this machine."""
     env = os.environ.get("STUDIO_LOCK")
-    return Path(env).expanduser() if env else Path.home() / "Movies" / "studio" / ".heavy.lock"
+    return Path(env).expanduser() if env else platforms.default_studio_root() / ".heavy.lock"
 
 
 def mascots_dir() -> Path:
@@ -91,12 +200,12 @@ def mascots_dir() -> Path:
 
 def private_terms_file() -> Path:
     """Optional, local-only list of extra words to flag in the privacy scan (one regex per line)."""
-    return _env_path("STUDIO_PRIVATE_TERMS", HOME / ".config" / "studio" / "private-terms.txt")
+    return _env_path("STUDIO_PRIVATE_TERMS", platforms.config_dir(HOME) / "private-terms.txt")
 
 
 def user_config_file() -> Path:
     """The owner's own settings for every recording, kept on their machine (never in a work folder)."""
-    return _env_path("STUDIO_CONFIG", HOME / ".config" / "studio" / "config.toml")
+    return _env_path("STUDIO_CONFIG", platforms.config_dir(HOME) / "config.toml")
 
 
 # Who sits in the bubble when a plan doesn't say: the speaker's own camera, a mascot, or nobody.

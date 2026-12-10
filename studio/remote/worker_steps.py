@@ -1,10 +1,10 @@
 """The steps a remote worker runs. Today there is one: `liveportrait`, the GPU-heavy middle of the
 mascot step. The light work around it (cutting the camera into driving clips, joining the
-animated chunks) stays on the Mac, so only short low-resolution driving clips and the mascot
+animated chunks) stays on the local machine, so only short low-resolution driving clips and the mascot
 image leave the machine, never the screen recording.
 
-The worker runs the same `lp_worker.py` the Mac runs, on a work folder holding the shipped
-files. It doesn't take the Mac's heavy-step slot: the provider gives each job a machine of
+The worker runs the same `lp_worker.py` studio runs locally, on a work folder holding the shipped
+files. It doesn't take the local heavy-step slot: the provider gives each job a machine of
 its own.
 """
 

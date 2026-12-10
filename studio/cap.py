@@ -25,9 +25,10 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+from . import platforms
 from .workdir import Work, read_json, write_json
 
-CAP_RECORDINGS = Path.home() / "Library" / "Application Support" / "so.cap.desktop" / "recordings"
+CAP_RECORDINGS = platforms.cap_recordings_dir()  # macOS and Windows (Cap has no Linux app)
 SHARE = re.compile(r"^https://cap\.so/s/([A-Za-z0-9_-]{6,64})/?$")
 ID = r"[A-Za-z0-9_-]{6,64}"
 MEDIA = re.compile(rf"v\.cap\.so/({ID})/({ID})/")

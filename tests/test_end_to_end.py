@@ -1,4 +1,4 @@
-"""Run the real steps on a generated recording (ffmpeg, auto-editor and macOS OCR when present).
+"""Run the real steps on a generated recording (ffmpeg, auto-editor and OCR when present).
 
 Transcription and the mascot are left out (they need large models); a synthetic transcript
 stands in for Whisper.
@@ -6,7 +6,6 @@ stands in for Whisper.
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import os
 import shutil
@@ -14,23 +13,13 @@ import subprocess
 
 import pytest
 
-from studio import config, steps
+from studio import config, ocr, steps
 from studio.steps.prep import describe_files, init_work
 from studio.workdir import Work, read_json, write_json
 
-from .conftest import FAKE_EMAIL, FAKE_KEY, fake_words
+from .conftest import FAKE_EMAIL, FAKE_KEY, fake_words, has_h264, posix_only
 
-HAS_OCR = importlib.util.find_spec("ocrmac") is not None
-
-
-def _has_videotoolbox() -> bool:
-    try:
-        out = subprocess.run(
-            [config.tools().ffmpeg, "-hide_banner", "-encoders"], capture_output=True, text=True
-        )
-    except (OSError, SystemExit):
-        return False
-    return "h264_videotoolbox" in out.stdout
+HAS_OCR = ocr.available()
 
 
 def _plan(dur: float) -> dict:
@@ -64,8 +53,8 @@ def _plan(dur: float) -> dict:
 def test_make_end_to_end(recording, studio_root):
     if not config.tools().auto_editor:
         pytest.skip("auto-editor not installed")
-    if not _has_videotoolbox():
-        pytest.skip("needs ffmpeg with VideoToolbox (macOS)")
+    if not has_h264():
+        pytest.skip("needs ffmpeg with an H.264 encoder")
     w = Work(studio_root / "synthetic")
     init_work(w, describe_files(recording["screen"], recording["camera"], recording["mic"], name="synthetic"))
     write_json(w / "plan" / "edit.json", _plan(w.source["duration"]))
@@ -131,17 +120,19 @@ def test_make_end_to_end(recording, studio_root):
 
 
 def test_heavy_lock_is_exclusive(studio_root, monkeypatch):
-    import fcntl
-
-    from studio import heavy
+    from studio import heavy, platforms
 
     monkeypatch.setattr(heavy, "other_heavy_processes", lambda: [])  # the lock, not the machine
 
     with heavy.heavy_slot("one", 0.0):
-        with open(config.lock_path(), "a+") as fh, pytest.raises(BlockingIOError):
-            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with open(config.lock_path(), "a+") as fh:
+            assert not platforms.lock(fh, blocking=False)
+    with open(config.lock_path(), "a+") as fh:
+        assert platforms.lock(fh, blocking=False)  # released when the step ends
+        platforms.unlock(fh)
 
 
+@posix_only
 def test_stopping_a_step_stops_its_tool(studio_root, tmp_path):
     """A SIGTERM'd step must not leave its tool running outside the lock."""
     import signal
@@ -173,13 +164,13 @@ def test_no_tmp_paths_in_defaults(monkeypatch):
     monkeypatch.delenv("STUDIO_LOCK", raising=False)
     assert "/tmp" not in str(config.studio_root())
     assert "/tmp" not in str(config.lock_path())
-    assert shutil.which("python3")
+    assert shutil.which("python3") or shutil.which("python")
 
 
 def test_mascot_on_some_parts_and_the_camera_on_the_rest(recording, studio_root):
     """One render with both overlays: a stand-in mascot track over "hook", the camera elsewhere."""
-    if not _has_videotoolbox():
-        pytest.skip("needs ffmpeg with VideoToolbox (macOS)")
+    if not has_h264():
+        pytest.skip("needs ffmpeg with an H.264 encoder")
     from studio import media
     from studio.steps import render
 

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import html
 import json
+import os
 import re
 import shlex
 import sys
@@ -377,7 +378,7 @@ def build(w: Work, with_states: bool = True) -> dict:
 def _shell(p: Path) -> str:
     s = str(p)
     home = str(Path.home())
-    if s.startswith(home + "/"):
+    if s.startswith(home + os.sep):
         s = "~" + s[len(home) :]
     return s if re.fullmatch(r"[~\w./-]+", s) else "'" + s.replace("'", "'\\''") + "'"
 

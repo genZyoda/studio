@@ -2,22 +2,52 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import os
-import shutil
 import signal
+import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 from studio import config
 
-FFMPEG = (
-    config.tools().ffmpeg
-    if shutil.which("ffmpeg") or Path("/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg").exists()
-    else None
-)
+
+def _ffmpeg() -> str | None:
+    try:
+        return config.tools().ffmpeg
+    except SystemExit:
+        return None
+
+
+FFMPEG = _ffmpeg()
+
+# Tests that rely on POSIX behaviour (signals, process groups, shebang scripts as fake tools).
+posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX-only (signals or shebang scripts)")
+
+
+@functools.cache
+def has_h264() -> bool:
+    """This ffmpeg can encode H.264 (VideoToolbox, a working GPU encoder, or libx264)."""
+    if not FFMPEG:
+        return False
+    from studio import encoders
+
+    try:
+        encoders.h264()
+    except SystemExit:
+        return False
+    return True
+
+
+def assert_mode(path: Path, mode: int) -> None:
+    """Owner-only permissions where the OS has them (Windows has no Unix modes)."""
+    if sys.platform != "win32":
+        assert stat.S_IMODE(Path(path).stat().st_mode) == mode
+
 
 # Made-up values, assembled at runtime so no scanner mistakes the source for a real secret.
 FAKE_KEY = "sk-" + "studioTEST" + "0123456789abcdefXYZ"
@@ -35,24 +65,29 @@ def recording(tmp_path_factory) -> dict:
     if not FFMPEG:
         pytest.skip("ffmpeg not available")
     d = tmp_path_factory.mktemp("rec")
+    from studio.media import esc_filter_path, font
+
     font = next(
         (
             p
             for p in (
                 "/System/Library/Fonts/Supplemental/Arial.ttf",
                 "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                "C:/Windows/Fonts/arial.ttf",
+                font(),
             )
-            if Path(p).exists()
+            if p and Path(p).exists()
         ),
         None,
     )
     if not font:
         pytest.skip("no font for drawtext")
+    font = esc_filter_path(font)
     (d / "key.txt").write_text(f"api_key={FAKE_KEY}")
     (d / "mail.txt").write_text(f"Contact {FAKE_EMAIL}")
     (d / "plain.txt").write_text("Weekly review of the queue")
     draw = lambda tf, y, en: (  # noqa: E731
-        f"drawtext=fontfile={font}:textfile={tf}:fontsize=34:fontcolor=black:x=80:y={y}:enable='{en}'"
+        f"drawtext=fontfile={font}:textfile={esc_filter_path(tf)}:fontsize=34:fontcolor=black:x=80:y={y}:enable='{en}'"
     )
     vf = ",".join(
         [
@@ -146,6 +181,9 @@ def time_limit():
     def expire(signum, frame):
         raise TimeoutError(f"test ran longer than {limit} s (STUDIO_TEST_TIMEOUT)")
 
+    if not hasattr(signal, "SIGALRM"):  # Windows: no alarm signal (CI's job timeout still applies)
+        yield
+        return
     old = signal.signal(signal.SIGALRM, expire)
     signal.alarm(limit)
     try:

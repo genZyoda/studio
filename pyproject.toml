@@ -7,11 +7,22 @@ name = "studio"
 version = "0.1.0"
 description = "A memory-safe, resumable local video pipeline: cut, privacy scan, mascot, captions, render."
 requires-python = ">=3.11"
-dependencies = []
+# The core uses only the standard library; on Windows, psutil lists processes and their memory.
+dependencies = ["psutil>=5.9; sys_platform == 'win32'"]
 
 [project.optional-dependencies]
-# macOS Vision OCR and the privacy detectors. The core and every other step use only the standard library.
-privacy = ["ocrmac>=1.0", "detect-secrets>=1.5", "phonenumbers>=8.13", "pillow>=10"]
+# The privacy detectors, plus macOS Vision OCR on macOS. Elsewhere OCR is the `tesseract` command.
+privacy = [
+    "ocrmac>=1.0; sys_platform == 'darwin'",
+    "detect-secrets>=1.5",
+    "phonenumbers>=8.13",
+    "pillow>=10",
+]
+# Whisper for the transcribe step, in this Python: mlx-whisper on Apple silicon, faster-whisper elsewhere.
+whisper = [
+    "mlx-whisper>=0.4; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "faster-whisper>=1.1; sys_platform != 'darwin' or platform_machine != 'arm64'",
+]
 dev = ["pytest>=8", "ruff>=0.5"]
 
 [project.scripts]
