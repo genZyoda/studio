@@ -151,3 +151,16 @@ def time_limit():
     finally:
         signal.alarm(0)
         signal.signal(signal.SIGALRM, old)
+
+
+@pytest.fixture(autouse=True)
+def _never_the_owners_own_settings(tmp_path_factory, monkeypatch):
+    """Every test starts from an empty studio config and its own studio root, so nothing a test
+    does can reach the owner's real config, private terms, comment command or taste database. A
+    test that needs settings sets STUDIO_CONFIG (or STUDIO_PRIVATE_TERMS) itself."""
+    d = tmp_path_factory.mktemp("isolated")
+    (d / "config.toml").write_text("")
+    monkeypatch.setenv("STUDIO_CONFIG", str(d / "config.toml"))
+    monkeypatch.setenv("STUDIO_ROOT", str(d / "root"))
+    monkeypatch.setenv("STUDIO_PRIVATE_TERMS", str(d / "no-private-terms.txt"))  # a test sets its own
+    monkeypatch.setenv("STUDIO_LOCK", str(d / "heavy.lock"))

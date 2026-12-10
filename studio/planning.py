@@ -266,6 +266,30 @@ def clock(t: float) -> str:
     return f"{int(m)}:{s:05.2f}"
 
 
+def _cap_section(takes: Sequence[dict]) -> list[str]:
+    shared = [t for t in takes if t.get("shared")]
+    if not shared:
+        return []
+    out = [
+        "## Cap's own draft",
+        "",
+        "Cap's AI already transcribed this recording and wrote a title, a summary and chapters. Start the "
+        "chapters, the YouTube description and your clip candidates from them, and improve on them; the "
+        "cut times come from the word-level transcript below, never from these. Times are source seconds.",
+        "",
+    ]
+    for t in shared:
+        out.append(
+            f"### From {clock(float(t.get('offset', 0)))}" + (f": {t['title']}" if t.get("title") else "")
+        )
+        out.append("")
+        if t.get("summary"):
+            out += [t["summary"], ""]
+        out += [f"- [{c['source_time']:.0f}] {c['title']}" for c in t.get("chapters", [])]
+        out.append("")
+    return out
+
+
 def request_markdown(
     *,
     title: str,
@@ -279,8 +303,10 @@ def request_markdown(
     draft_path: str,
     check_cmd: str,
     presenter_line: str | None = None,
+    cap_draft: Sequence[dict] = (),
 ) -> str:
-    """The whole request as one Markdown file. `frames`: {"t", "file", "text"} (text already
+    """The whole request as one Markdown file. `cap_draft`: the shared takes from cap/cap.json
+    (title, summary, chapters in source seconds), text already redacted. `frames`: {"t", "file", "text"} (text already
     redacted of anything the privacy rules flag)."""
     mascot_line = (
         ", ".join(f"`{m}`" for m in mascots) if mascots else 'none installed (use `"mascot": "none"`)'
@@ -324,6 +350,7 @@ def request_markdown(
         f"- Length: {clock(duration)} ({duration:.1f} s). All times below are source seconds.",
         f"- Camera: {'yes' if has_camera else 'no'}.",
         "",
+        *_cap_section(cap_draft),
         "## Transcript",
         "",
         "One line per phrase, `[start–end]`. Pauses of 1.5 s or more are marked between lines.",

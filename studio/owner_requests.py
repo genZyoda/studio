@@ -249,4 +249,22 @@ def remove(w: Work, ids: list[str], only_new: bool = False) -> int:
         n = len(items) - len(kept)
         if n:
             _save(w, kept)
+            gone = {r["id"] for r in items} - {r["id"] for r in kept}
+            _note_removed(w, sorted(gone))
     return n
+
+
+def _note_removed(w: Work, ids: list[str]) -> None:
+    """Comments removed on purpose (taken back, or a test), as opposed to old finished ones dropped
+    to keep the file small: the taste dataset forgets only these."""
+    p = w / "review" / "removed-requests.json"
+    old = read_json(p, []) if p.exists() else []
+    keep = [i for i in old if isinstance(i, str) and i not in ids][-(MAX_KEEP * 2) :] + ids
+    write_json(p, keep)
+    os.chmod(p, 0o600)
+
+
+def removed(w: Work) -> set[str]:
+    p = w / "review" / "removed-requests.json"
+    doc = read_json(p, []) if p.exists() else []
+    return {i for i in doc if isinstance(i, str)} if isinstance(doc, list) else set()

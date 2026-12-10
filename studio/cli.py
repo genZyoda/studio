@@ -9,7 +9,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from . import config, decisions, estimate, heavy, presenter, runner, steps
+from . import autoreview, config, decisions, estimate, heavy, presenter, runner, steps, taste
 from .lipsync import MODES
 from .steps.prep import describe_cap, describe_files, init_work, slug
 from .steps.timeline_step import default_plan
@@ -192,6 +192,24 @@ def _in_work(w: Work, f: str) -> Path:
     return p if p.is_absolute() else w / f
 
 
+def _cap_draft(w: Work, rules, redact) -> list[dict]:
+    """Cap's shared takes for the plan request, with private text redacted like the transcript."""
+    from . import cap
+
+    doc = cap.load(w) or {}
+    out = []
+    for t in doc.get("takes", []):
+        if not t.get("shared"):
+            continue
+        title, summary = redact([t.get("title", ""), t.get("summary", "")], rules)
+        chapters = [
+            {**c, "title": r}
+            for c, r in zip(t["chapters"], redact([c["title"] for c in t["chapters"]], rules), strict=True)
+        ]
+        out.append({**t, "title": title, "summary": summary, "chapters": chapters})
+    return out
+
+
 def cmd_plan(a) -> None:
     from . import planning
 
@@ -264,8 +282,12 @@ def cmd_plan(a) -> None:
     w = _work_for(a.target, a.name, a.mic, a.camera)
     req = w / "plan" / "request"
     req.mkdir(parents=True, exist_ok=True)  # also switches the look step on
-    for name in ("prep-audio", "transcribe", "privacy-scan", "look"):
+    for name in ("prep-audio", "transcribe", "cap", "privacy-scan", "look"):
         steps.run_isolated(w, name)
+    from . import cap
+
+    if cap.offline(w):  # Cap couldn't be reached last time: one more try before the planner reads it
+        steps.run_isolated(w, "cap", force=True)
     words = _words(w)
     duration = float(w.source["duration"])
     looked = read_json(w / "look" / "frames.json", {"frames": []})["frames"]
@@ -292,6 +314,7 @@ def cmd_plan(a) -> None:
         presenter_line=presenter.request_line(
             config.user_settings(), bool(w.source.get("camera")), _mascot_names()
         ),
+        cap_draft=_cap_draft(w, rules, redact),
     )
     (req / "request.md").write_text(text)
     write_json(req / "schema.json", planning.PLAN_SCHEMA)
@@ -363,16 +386,19 @@ def cmd_review(a) -> None:
             raise SystemExit("studio review --picked-up: give the ids --summary listed (or `all`)")
         n = owner_requests.mark_picked_up(w, None if picked == ["all"] else picked)
         print(f"Marked {n} comment{'' if n == 1 else 's'} picked up.")
+        taste.sync_detached(w)
         return
     if a.done is not None:
         if not a.done or not (a.reply or "").strip():
             raise SystemExit("studio review --done ID... --reply 'what changed': both are needed")
         n = owner_requests.mark_done(w, a.done, a.reply)
         print(f"Marked {n} comment{'' if n == 1 else 's'} done.")
+        taste.sync_detached(w)
         return
     if a.remove:
         n = owner_requests.remove(w, a.remove)
         print(f"Removed {n} comment{'' if n == 1 else 's'}.")
+        taste.sync_detached(w)
         return
     if a.link:  # the page's link, starting the server in the background if it isn't running
         info = autoreview.start(w, open_page=False, quiet=True)
@@ -414,6 +440,37 @@ def cmd_export(a) -> None:
     if not (w / "source.json").exists():
         raise SystemExit(f"{a.workdir}: not a studio work folder")
     export.run(w)
+
+
+def cmd_taste(a) -> None:
+    """The owner's taste dataset (studio/taste.py): sync a work folder, flush, export, status."""
+    if a.action == "export":
+        out, n = taste.export(Path(a.out).expanduser() if a.out else None)
+        print(f"Wrote {n} examples to {out} (chat fine-tuning JSONL, owner-only; it stays on this Mac).")
+        return
+    if not taste.db_name():
+        raise SystemExit(
+            f"studio taste: set taste_db in {config.user_config_file()} first (see docs/taste.md)"
+        )
+    if a.action == "flush":
+        r = taste.flush()
+    elif a.action == "status":
+        failed = taste.last_error()
+        print(
+            f"database: {taste.db_name()}, waiting to be sent: {taste.pending()}"
+            + (f", last failure: {failed.get('error')}" if failed else "")
+        )
+        return
+    else:
+        w = Work(Path(a.workdir).expanduser()) if a.workdir else autoreview.latest(config.studio_root())
+        if w is None or not (w / "source.json").exists():
+            raise SystemExit("studio taste sync: give a studio work folder")
+        r = taste.sync(w, full=a.full, patient=a.quiet)  # --quiet: the automatic, detached sync
+    if not a.quiet:
+        print(
+            f"queued {r.get('queued', 0)}, sent {r['sent']}, waiting {taste.pending()}"
+            + (f" ({r['error']})" if r.get("error") else "")
+        )
 
 
 def cmd_steps(a) -> None:
@@ -594,6 +651,14 @@ def main(argv: list[str] | None = None) -> None:
     )
     s.add_argument("workdir")
     s.set_defaults(fn=cmd_export)
+
+    s = sub.add_parser("taste", help="the owner's editing taste as a dataset (sync, flush, export, status)")
+    s.add_argument("action", choices=("sync", "flush", "export", "status"))
+    s.add_argument("workdir", nargs="?", help="sync: the work folder (default: the latest)")
+    s.add_argument("--full", action="store_true", help="sync: send every row again")
+    s.add_argument("--out", help="export: where to write the JSONL")
+    s.add_argument("--quiet", action="store_true", help=argparse.SUPPRESS)
+    s.set_defaults(fn=cmd_taste)
 
     s = sub.add_parser("steps", help="list the steps")
     s.set_defaults(fn=cmd_steps)
