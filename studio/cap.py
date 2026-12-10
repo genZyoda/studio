@@ -21,6 +21,7 @@ import json
 import os
 import re
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -81,9 +82,28 @@ def share_link(cap_dir: Path) -> str | None:
     return link if isinstance(link, str) and SHARE.match(link.strip()) else None
 
 
+HOSTS = ("cap.so", "v.cap.so")
+
+
+class _CapOnly(urllib.request.HTTPRedirectHandler):
+    """Follow a redirect only to https on Cap's own hosts."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        u = urllib.parse.urlsplit(newurl)
+        if u.scheme != "https" or u.hostname not in HOSTS:
+            raise urllib.error.URLError("a redirect away from Cap")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_OPENER = urllib.request.build_opener(_CapOnly)
+
+
 def _get(url: str) -> str:
+    u = urllib.parse.urlsplit(url)
+    if u.scheme != "https" or u.hostname not in HOSTS:
+        raise urllib.error.URLError("not a Cap address")
     req = urllib.request.Request(url, headers={"User-Agent": UA})
-    with urllib.request.urlopen(req, timeout=TIMEOUT) as r:  # noqa: S310 (https, fixed hosts only)
+    with _OPENER.open(req, timeout=TIMEOUT) as r:
         return r.read(8_000_000).decode("utf-8", "replace")
 
 
@@ -99,14 +119,35 @@ def _flight(html: str) -> str:
     return "".join(out)
 
 
+def _text_rows(flight: str) -> dict[str, str]:
+    """The flight's text rows (`<id>:T<hex byte length>,<text>`), read in order: a text row has no
+    newline after it, so the rows are walked by their lengths rather than searched for."""
+    data = flight.encode("utf-8")
+    out: dict[str, str] = {}
+    pos, n = 0, len(data)
+    row = re.compile(rb"([0-9a-f]+):")
+    while pos < n:
+        m = row.match(data, pos)
+        if not m:  # not at a row: skip to the next line
+            nl = data.find(b"\n", pos)
+            pos = n if nl < 0 else nl + 1
+            continue
+        rid, pos = m.group(1).decode(), m.end()
+        t = re.match(rb"T([0-9a-f]+),", data[pos : pos + 24])
+        if t:
+            size = int(t.group(1), 16)
+            start = pos + t.end()
+            out[rid] = data[start : start + size].decode("utf-8", "replace")
+            pos = start + size
+        else:
+            nl = data.find(b"\n", pos)
+            pos = n if nl < 0 else nl + 1
+    return out
+
+
 def _text_row(flight: str, ref: str) -> str | None:
-    """A `$3f`-style reference to a text row (`3f:T<hex length>,<text>`)."""
-    m = re.search(rf"(?:^|\n){re.escape(ref)}:T([0-9a-f]+),", flight)
-    if not m:
-        return None
-    n = int(m.group(1), 16)
-    raw = flight[m.end() :].encode("utf-8")[:n]
-    return raw.decode("utf-8", "replace")
+    """A `$3f`-style reference to a text row."""
+    return _text_rows(flight).get(ref)
 
 
 def parse_share(html: str) -> dict:
@@ -116,14 +157,17 @@ def parse_share(html: str) -> dict:
         return {}
     out: dict = {"owner": m.group(1), "video": m.group(2)}
     flight = _flight(html)
-    i = flight.find('"metadata":{')
-    if i < 0:
-        return out
-    meta = flight[i + len('"metadata":') :]
     dec = json.JSONDecoder()
-    try:
-        obj, _ = dec.raw_decode(meta)
-    except ValueError:
+    obj = None
+    for found in re.finditer(r'"metadata":(?=\{)', flight):  # the video's, not some other object's
+        try:
+            cand, _ = dec.raw_decode(flight[found.end() :])
+        except ValueError:
+            continue
+        if isinstance(cand, dict) and any(k in cand for k in ("aiTitle", "summary", "chapters")):
+            obj = cand
+            break
+    if obj is None:
         return out
     if isinstance(obj.get("aiTitle"), str):
         out["title"] = obj["aiTitle"].strip()
@@ -181,7 +225,7 @@ def fetch_take(t: dict, get=_get) -> dict:
         if not page.get("owner"):
             return {**base, "shared": False, "reason": "the share page had no video ids"}
         vtt = get(f"https://v.cap.so/{page['owner']}/{page['video']}/transcription.vtt")
-    except (urllib.error.URLError, TimeoutError, OSError) as e:
+    except Exception as e:  # noqa: BLE001 (anything from the network or the page: Cap never stops the make)
         return {**base, "shared": False, "reason": f"couldn't reach Cap ({type(e).__name__})"}
     off = t["offset"]
     cues = [
@@ -244,14 +288,37 @@ def load(w: Work) -> dict | None:
     return doc if isinstance(doc, dict) and doc.get("shared") else None
 
 
+def _redact(texts: list[str]) -> list[str]:
+    from . import config
+    from .privacy_rules import Rules
+    from .steps.look import redact
+
+    return redact(texts, Rules.load(config.private_terms_file()))
+
+
 def chapters(w: Work) -> list[dict]:
-    """Cap's chapters in source seconds, the first draft when the plan has none."""
+    """Cap's chapters in source seconds (private terms redacted), the first draft when the plan
+    has none."""
     doc = load(w)
-    return [c for t in (doc or {}).get("takes", []) if t.get("shared") for c in t.get("chapters", [])]
+    cs = [c for t in (doc or {}).get("takes", []) if t.get("shared") for c in t.get("chapters", [])]
+    return [{**c, "title": r} for c, r in zip(cs, _redact([c["title"] for c in cs]), strict=True)]
 
 
 def description(w: Work) -> str:
+    """Cap's summaries (private terms redacted), the first draft of the description."""
     doc = load(w)
-    return "\n\n".join(
-        t["summary"] for t in (doc or {}).get("takes", []) if t.get("shared") and t.get("summary")
-    )
+    texts = [t["summary"] for t in (doc or {}).get("takes", []) if t.get("shared") and t.get("summary")]
+    return "\n\n".join(_redact(texts))
+
+
+def offline(w: Work) -> bool:
+    """Whether the last fetch couldn't reach Cap for a shared take (worth trying again)."""
+    p = w / "cap" / "cap.json"
+    doc = read_json(p, {}) if p.exists() else {}
+    return any(str(t.get("reason", "")).startswith("couldn't reach Cap") for t in doc.get("takes", []))
+
+
+def offsets_file(w: Work) -> list[Path]:
+    screen = w.source.get("screen")
+    p = Path(screen).parent / "offsets.json" if screen else None
+    return [p] if p and p.exists() else []

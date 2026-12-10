@@ -284,6 +284,10 @@ def cmd_plan(a) -> None:
     req.mkdir(parents=True, exist_ok=True)  # also switches the look step on
     for name in ("prep-audio", "transcribe", "cap", "privacy-scan", "look"):
         steps.run_isolated(w, name)
+    from . import cap
+
+    if cap.offline(w):  # Cap couldn't be reached last time: one more try before the planner reads it
+        steps.run_isolated(w, "cap", force=True)
     words = _words(w)
     duration = float(w.source["duration"])
     looked = read_json(w / "look" / "frames.json", {"frames": []})["frames"]
