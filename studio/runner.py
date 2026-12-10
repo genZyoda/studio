@@ -2,7 +2,7 @@
 
 Only one piece of work can leave the machine: LivePortrait, the GPU-heavy middle of the
 mascot step. With `--runner remote` the mascot step still cuts the driving clips and joins the
-chunks on the Mac, but sends the animation to the configured worker: the short low-resolution
+chunks on this machine, but sends the animation to the configured worker: the short low-resolution
 driving clips and the mascot image go up, the animated chunks come back. The screen recording,
 the transcript, the privacy scan and the final render never leave the machine.
 
@@ -33,7 +33,7 @@ def selected(env: Mapping[str, str] | None = None) -> str:
 
 
 def offloads(step: str, env: Mapping[str, str] | None = None) -> bool:
-    """True when this step's heavy part runs elsewhere, so it needs no heavy slot on this Mac."""
+    """True when this step's heavy part runs elsewhere, so it needs no heavy slot on this machine."""
     return selected(env) == "remote" and step in OFFLOADED_STEPS
 
 

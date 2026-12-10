@@ -1,4 +1,5 @@
-"""render: the finished video in ONE ffmpeg pass, encoded on the GPU (VideoToolbox).
+"""render: the finished video in ONE ffmpeg pass, encoded on the GPU when there is one
+(VideoToolbox, NVENC, Quick Sync or VA-API; else x264, see encoders.py).
 
 The graph, per part of the program:
   screen (seeked to the part) -> 30 fps on the source clock -> privacy blurs, each switched on
@@ -14,7 +15,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from .. import config, heavy, media
+from .. import config, encoders, heavy, media
 from ..privacy import blur_boxes, decide
 from ..timeline import normalize
 from ..workdir import Work, read_json, write_json
@@ -186,8 +187,7 @@ def build_graph(w: Work, tl: dict, st: dict, boxes: list[dict], card_dir: Path) 
         # -reinit_filter 0: a size change mid-recording must not rebuild the graph (that restarts
         # fps/select/concat and drops frames); the scale below holds every frame to screen_size.
         inputs += [
-            "-hwaccel",
-            "videotoolbox",
+            *encoders.h264().decode_args(),
             "-reinit_filter",
             "0",
             *media.seek_args(s0, s1),
@@ -222,7 +222,7 @@ def build_graph(w: Work, tl: dict, st: dict, boxes: list[dict], card_dir: Path) 
         if cam_side:
             # The camera, cut on exactly the same frames as the screen: same seek, same clock,
             # same select, then the centre of the frame at the window's shape, scaled to it.
-            inputs += ["-hwaccel", "videotoolbox", *media.seek_args(s0, s1), "-i", src["camera"]]
+            inputs += [*encoders.h264().decode_args(), *media.seek_args(s0, s1), "-i", src["camera"]]
             idx += 1
             cam = [
                 f"[{idx}:v]setpts=PTS+{start:.6f}/TB",
@@ -365,7 +365,11 @@ def _run(w: Work) -> None:
     if st["burn_captions"]:
         graph += f";[{vlast}]subtitles=filename='{media.esc_filter_path(w / 'captions' / 'program.ass')}'[vc]"
         vlast = "vc"
-    graph += f";[{vlast}]format=yuv420p[vout]"
+    graph += (
+        f";[{vlast}]"
+        + ",".join(x for x in ("format=yuv420p", encoders.h264().upload_filter()) if x)
+        + "[vout]"
+    )
     loud = read_json(w / "audio" / "loudness.json").get("measured", {})
     if loud.get("input_i") and loud.get("input_i") != "-inf":
         af = (
@@ -382,6 +386,7 @@ def _run(w: Work) -> None:
     out.parent.mkdir(parents=True, exist_ok=True)
     part = out.with_suffix(".part.mp4")
     cmd = media.ff(
+        *encoders.h264().global_args(),
         "-filter_complex_threads",
         str(config.FFMPEG_THREADS),
         "-threads",
@@ -397,16 +402,7 @@ def _run(w: Work) -> None:
         f"{tl['duration']:.4f}",
         "-r",
         str(FPS),
-        "-c:v",
-        "h264_videotoolbox",
-        "-b:v",
-        st["bitrate"],
-        "-maxrate",
-        "16M",
-        "-bufsize",
-        "24M",
-        "-profile:v",
-        "high",
+        *encoders.h264().args(st["bitrate"], maxrate="16M", bufsize="24M", profile="high"),
         "-c:a",
         media.aac_encoder(),
         "-b:a",

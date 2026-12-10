@@ -7,6 +7,7 @@ import json
 import os
 import sqlite3
 import stat
+import sys
 import urllib.error
 
 import pytest
@@ -16,6 +17,7 @@ from studio.planning import _cap_section
 from studio.steps.kit import chapters as kit_chapters
 from studio.workdir import Work, write_json
 
+from .conftest import assert_mode
 from .test_review_page import _plan, _work
 
 # ----------------------------------------------------------------------------- Cap
@@ -78,8 +80,8 @@ def test_joined_takes_land_on_the_source_timeline_and_unshared_ones_fall_back(tm
     assert doc["shared"] == 1
     assert "00:00:31.000 --> 00:00:33.000" in (w / "cap" / "transcript.vtt").read_text()
     for f in ("cap.json", "transcript.vtt", "summary.md"):
-        assert stat.S_IMODE(os.stat(w / "cap" / f).st_mode) == 0o600
-    assert stat.S_IMODE(os.stat(w / "cap").st_mode) == 0o700
+        assert_mode(w / "cap" / f, 0o600)
+    assert_mode(w / "cap", 0o700)
     assert cap.chapters(w) == [{"source_time": 0.0, "title": "Intro"}, {"source_time": 30.0, "title": "Demo"}]
     assert cap.description(w) == "A made-up summary; it's short."
 
@@ -135,6 +137,8 @@ def test_the_plan_request_and_kit_start_from_caps_draft(tmp_path):
 @pytest.fixture
 def fake_db(tmp_path, monkeypatch):
     """taste_db set, wrangler a script that runs each SQL file into a local SQLite file."""
+    if sys.platform == "win32":
+        pytest.skip("the fake wrangler is a shebang script")
     db = tmp_path / "fake-d1.sqlite"
     calls = tmp_path / "calls.txt"
     script = tmp_path / "wrangler"
@@ -266,7 +270,7 @@ def test_export_is_one_query_to_chat_jsonl(tmp_path, fake_db):
         assert [m["role"] for m in rec["messages"]] == ["system", "user", "assistant"]
     text = json.dumps(lines)
     assert "Shorter please" in text and "Verdict: keep" in text and "look" in text  # the transcript window
-    assert stat.S_IMODE(os.stat(out).st_mode) == 0o600
+    assert_mode(out, 0o600)
 
 
 def test_without_taste_db_nothing_is_kept(tmp_path, monkeypatch):

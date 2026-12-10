@@ -66,7 +66,7 @@ The file is written owner-only under `<studio root>/_taste/exports/` (or `--out`
 ## Privacy
 
 The dataset holds the owner's words and what was on their screen. It stays in their own account
-and on their Mac: never in a repository, a log line or anywhere public. Every text field (transcript
+and on their machine: never in a repository, a log line or anywhere public. Every text field (transcript
 windows, reasons, titles, flags, comments, replies) is masked before it's queued: a term from the
 private list becomes "[private term N]", and secrets, emails and ids become their kind; only the
 span goes, so a comment keeps its meaning. Copying it anywhere else is the

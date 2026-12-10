@@ -29,7 +29,18 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import auto_make, autoreview, comment_hook, config, decisions, history, owner_requests, projects, taste
+from . import (
+    auto_make,
+    autoreview,
+    comment_hook,
+    config,
+    decisions,
+    history,
+    owner_requests,
+    platforms,
+    projects,
+    taste,
+)
 from .workdir import Work
 
 # Files the page may load, by folder in the work folder (names only: no "/" or leading dot).
@@ -125,7 +136,7 @@ def serve(
         playing never streams half of one render and half of the next."""
         p = video_file()
         try:
-            fd = os.open(p, os.O_RDONLY)
+            fd = platforms.open_read(p)
         except OSError:
             return None
         st = os.fstat(fd)
@@ -388,7 +399,7 @@ def serve(
                 if not p.is_file():
                     return self.send_error(HTTPStatus.NOT_FOUND)
                 try:
-                    fd = os.open(p, os.O_RDONLY)
+                    fd = platforms.open_read(p)
                 except OSError:
                     return self.send_error(HTTPStatus.NOT_FOUND)
             with os.fdopen(fd, "rb") as fh:

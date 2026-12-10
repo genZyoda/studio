@@ -4,14 +4,14 @@
 from its owner. It is built so an agent's status message can be one line plus this command.
 
 ```sh
-studio review ~/Movies/studio/<name>            # serve it and open the browser
-studio review ~/Movies/studio/<name> --no-open
-studio review ~/Movies/studio/<name> --summary  # print what needs you, and new requests, and exit
-studio review ~/Movies/studio/<name> --picked-up <id>...       # an agent is on these comments
-studio review ~/Movies/studio/<name> --done <id> --reply "..."  # done, with what changed
+studio review <workdir>            # serve it and open the browser
+studio review <workdir> --no-open
+studio review <workdir> --summary  # print what needs you, and new requests, and exit
+studio review <workdir> --picked-up <id>...       # an agent is on these comments
+studio review <workdir> --done <id> --reply "..."  # done, with what changed
 studio review --link                            # the page's link for the video worked on last (starts it if needed)
 studio review --stop                            # stop review mode (every work folder, or name one)
-studio export ~/Movies/studio/<name>            # gather the upload files; refuses while a privacy flag is open
+studio export <workdir>            # gather the upload files; refuses while a privacy flag is open
 ```
 
 With no work folder, `studio review` uses the one worked on last.

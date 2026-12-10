@@ -10,32 +10,79 @@ Nothing is uploaded or posted. Everything stays in the work folder.
 
 ## Install
 
-macOS on Apple silicon. Python 3.11+.
+Python 3.11+ and ffmpeg 7 or newer, built with libass (captions) and freetype (drawtext). Runs on
+macOS, Linux and Windows.
 
 ```sh
-git clone git@github.com:genZyoda/studio.git && cd studio
-python3 -m venv .venv && .venv/bin/pip install -e '.[privacy,dev]'
-brew install ffmpeg-full auto-editor   # ffmpeg with libass, drawtext and VideoToolbox
+git clone https://github.com/genZyoda/studio.git && cd studio
+python3 -m venv .venv
+.venv/bin/pip install -e '.[privacy,whisper,dev]'        # Windows: .venv\Scripts\pip install -e ".[privacy,whisper,dev]"
 ```
 
-The heavy tools live in their own environments, because their dependencies clash:
+Then the system tools for your OS:
+
+| | macOS (Homebrew) | Debian / Ubuntu | Fedora | Windows |
+|---|---|---|---|---|
+| ffmpeg (required) | `brew install ffmpeg-full` | `sudo apt install ffmpeg` | `sudo dnf install ffmpeg` (RPM Fusion) | `winget install Gyan.FFmpeg` or `choco install ffmpeg-full` |
+| auto-editor (dead air) | `pipx install auto-editor` | `pipx install auto-editor` | `pipx install auto-editor` | `pipx install auto-editor` |
+| OCR for the privacy scan | built in (Apple Vision, via the `privacy` extra) | `sudo apt install tesseract-ocr` | `sudo dnf install tesseract` | `winget install UB-Mannheim.TesseractOCR` or `choco install tesseract` |
+
+Distribution ffmpeg packages older than 7.0 (Ubuntu 24.04 ships 6.1) can't read a filter graph
+from a file; use a newer build there (a static build from
+[ffmpeg.org/download](https://ffmpeg.org/download.html), or a PPA). `studio make` checks the
+filters it needs and says how to get them when one is missing. On macOS, studio prefers the
+`ffmpeg` on `PATH` and falls back to Homebrew's `ffmpeg-full` when that one lacks libass or drawtext.
+
+Optional tools, each in its own environment because their dependencies clash. Defaults are under
+`~/tools` (`STUDIO_TOOLS_DIR`); each has its own override:
 
 | tool | used by | default location | override |
 |---|---|---|---|
-| mlx_whisper | transcribe | `~/tools/video-venv/bin/python` | `STUDIO_WHISPER_PYTHON` |
-| [Rhubarb Lip Sync](https://github.com/DanielSWolf/rhubarb-lip-sync/releases) 1.14 (the macOS zip, unpacked) | mascot (lipsync) | `~/tools/rhubarb/rhubarb` | `STUDIO_RHUBARB` |
-| LivePortrait (with `pretrained_weights`) | mascot: making a mascot's mouth set once; `liveportrait` mode | `~/tools/LivePortrait` and its `.venv` | `STUDIO_LIVEPORTRAIT_DIR`, `STUDIO_LIVEPORTRAIT_PYTHON` |
-| ffmpeg | everything | `/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg` | `STUDIO_FFMPEG` |
+| Whisper: [mlx-whisper](https://github.com/ml-explore/mlx-examples) on Apple silicon, [faster-whisper](https://github.com/SYSTRAN/faster-whisper) elsewhere (the `whisper` extra installs the right one) | transcribe | this Python if it has one, else `~/tools/video-venv` | `STUDIO_WHISPER_PYTHON`, `STUDIO_WHISPER_BACKEND=mlx\|faster` |
+| [Rhubarb Lip Sync](https://github.com/DanielSWolf/rhubarb-lip-sync/releases) 1.14 (macOS, Linux and Windows builds; unpack the zip) | mascot (lipsync) | `~/tools/rhubarb/rhubarb` (`rhubarb.exe` on Windows), else `rhubarb` on `PATH` | `STUDIO_RHUBARB` |
+| [LivePortrait](https://github.com/KwaiVGI/LivePortrait) (with `pretrained_weights`) | mascot: making a mascot's mouth set once; `liveportrait` mode | `~/tools/LivePortrait` and its `.venv` | `STUDIO_LIVEPORTRAIT_DIR`, `STUDIO_LIVEPORTRAIT_PYTHON` |
+| ffmpeg | everything | `ffmpeg` on `PATH` | `STUDIO_FFMPEG`, `STUDIO_FFPROBE` |
+| Tesseract | privacy scan off macOS | `tesseract` on `PATH` | `STUDIO_TESSERACT`; `STUDIO_OCR=tesseract` uses it on macOS too |
 
-Rhubarb's macOS build is x86_64 and runs under Rosetta (`softwareupdate --install-rosetta`).
+Rhubarb's macOS build is x86_64 and runs under Rosetta on Apple silicon
+(`softwareupdate --install-rosetta`).
+
+Video is encoded on the GPU when there is one that works: VideoToolbox on macOS, NVENC, Quick
+Sync or VA-API on Linux and Windows (whichever `ffmpeg -encoders` lists and a test encode
+accepts), else libx264 at a matching quality. `STUDIO_VIDEO_ENCODER=videotoolbox|nvenc|qsv|vaapi|x264`
+forces one.
+
+### Where things live
+
+| | macOS | Linux | Windows | override |
+|---|---|---|---|---|
+| work folders (the studio root) | `~/Movies/studio` | `$XDG_VIDEOS_DIR/studio`, else `~/Videos/studio` | `%USERPROFILE%\Videos\studio` | `STUDIO_ROOT` |
+| mascots | `<studio root>/mascots` | same | same | `STUDIO_MASCOTS` |
+| your settings | `~/.config/studio/config.toml` | `$XDG_CONFIG_HOME/studio/config.toml` (`~/.config/...`) | `%APPDATA%\studio\config.toml` | `STUDIO_CONFIG` |
+| Cap recordings | `~/Library/Application Support/so.cap.desktop/recordings` | (Cap has no Linux app) | `%APPDATA%\so.cap.desktop\recordings` | pass the folder |
+
+### Platform support
+
+- **macOS (Apple silicon)**: the primary platform, the full pipeline: VideoToolbox, Apple Vision OCR,
+  mlx-whisper, and per-tool peak memory from `/usr/bin/time -l`.
+- **Linux**: every step; the test suite runs on Ubuntu in CI. OCR is Tesseract, Whisper is
+  faster-whisper (CPU, or CUDA), and encoding uses NVENC/Quick Sync/VA-API when present, else x264.
+- **Windows**: every step; the test suite runs on Windows in CI, where tests that need POSIX
+  signals or shell scripts as stand-in tools are skipped. Process listing uses psutil (installed
+  automatically on Windows). Less used than the other two: reports welcome.
 
 ## Use
 
 ```sh
-studio make "~/Library/Application Support/so.cap.desktop/recordings/<recording>.cap" --mascot <name>
+studio make <Cap recordings folder>/<recording>.cap --mascot <name>      # a Cap (cap.so) recording
+studio init --screen screen.mp4 [--camera camera.mp4] [--mic mic.wav] --name demo   # or plain files
+studio make <studio root>/demo
 ```
 
-That creates `~/Movies/studio/<recording-name>/` and runs every step. Run it again any time:
+Any screen recording works: `studio init --screen` takes a screen video plus an optional separate
+camera video and microphone track (without `--mic`, the screen file's own audio is used), from
+OBS, QuickTime, Game Bar or anything else. `studio make` creates `<studio root>/<recording-name>/`
+and runs every step. Run it again any time:
 finished steps are skipped, and only what depends on a change runs again.
 
 - **Let an agent edit it**: `studio plan <recording>` prepares what a model needs to decide the
@@ -51,8 +98,8 @@ finished steps are skipped, and only what depends on a change runs again.
   bubble instead, cut on the same frames as the screen. In vertical (9:16) clips your face sits
   larger above the screen, clear of the screen and the captions; thumbnails draw it large in the
   corner with their text at the top.
-- **Your default presenter**: set it once in `~/.config/studio/config.toml` (`STUDIO_CONFIG`), on
-  your machine only:
+- **Your default presenter**: set it once in your studio config (`~/.config/studio/config.toml`, or
+  see [Where things live](#where-things-live); `STUDIO_CONFIG`), on your machine only:
 
   ```toml
   default_presenter = "camera"   # your own camera; or "mascot" (with default_mascot = "<name>"), or "none"
@@ -98,7 +145,7 @@ finished steps are skipped, and only what depends on a change runs again.
   one) and, live, what's being made right now: the running step, how long it took last time, and
   which videos wait their turn. **All projects, live** (`/projects` on any review page) lists every
   project in the studio folder, the ones being made first, and opens any project's review page.
-- **Review mode, no commands**: with `auto_review = true` in `~/.config/studio/config.toml`, every
+- **Review mode, no commands**: with `auto_review = true` in your studio config, every
   `studio make` opens the review page by itself, from a server running in the background.
   Decisions made on the page render by themselves in the background (no `studio make` to run),
   and a page already open never reloads under you: it keeps playing the version it loaded and
@@ -108,7 +155,7 @@ finished steps are skipped, and only what depends on a change runs again.
   **See time and memory per step**: `studio metrics <workdir>`.
 - **Mascots**: `studio mascots` lists them; `studio mascots --add <name> --image open-mouth.png
   --still closed-mouth.png` adds one. Pick per video with `--mascot <name>` or
-  `plan.mascot.name`. Mascots live in `~/Movies/studio/mascots/<name>/` (`STUDIO_MASCOTS`),
+  `plan.mascot.name`. Mascots live in `<studio root>/mascots/<name>/` (`STUDIO_MASCOTS`),
   never in this repository. Two ways to make it talk (`--mascot-mode` or `plan.mascot.mode`):
   - `lipsync` (default): 2D lip-sync from the audio. Rhubarb Lip Sync reads the program audio
     (with the transcript, for accuracy) into mouth shapes; each frame shows one mouth drawing,
@@ -130,7 +177,7 @@ finished steps are skipped, and only what depends on a change runs again.
   Either way, use an image with the mouth **open** (LivePortrait can close a mouth but not open
   one) and, ideally, the same art with it closed as the still.
 
-Outputs: `out/video.mp4` (1080p, H.264 on VideoToolbox, -14 LUFS) and `out/video.srt`,
+Outputs: `out/video.mp4` (1080p H.264, on the GPU when there is one, -14 LUFS) and `out/video.srt`,
 `clips/*-16x9.mp4` and `*-9x16.mp4`, `thumbs/*.jpg`, `kit/upload-kit.md`,
 `privacy/report.html`.
 
@@ -157,8 +204,8 @@ step's inputs and outputs, is in [docs/steps.md](docs/steps.md).
 
 ## Cost and cloud
 
-`studio estimate <recording>` prints, before anything runs, how long a video takes on this Mac
-and what it would cost on rented machines. Nothing is contacted. `studio make --runner remote`
+`studio estimate <recording>` prints, before anything runs, how long a video takes on this machine
+(from figures measured on an Apple-silicon Mac) and what it would cost on rented machines. Nothing is contacted. `studio make --runner remote`
 sends only the optional face-copy animation to a remote GPU worker; everything else stays
 local. The options, the cost model and the design of a hosted service are in
 [docs/cloud.md](docs/cloud.md).
@@ -166,12 +213,12 @@ local. The options, the cost model and the design of a hosted service are in
 ## Memory rules
 
 These exist because running several heavy video jobs at once (several LivePortrait processes,
-a script pushing raw 1080p frames through numpy, ffmpeg encodes) can run even a large Mac out
-of memory. The design is what keeps memory low; the checks are simple and happen once, before
+a script pushing raw 1080p frames through numpy, ffmpeg encodes) can run even a large machine
+out of memory. The design is what keeps memory low; the checks are simple and happen once, before
 a heavy step starts. There is no running watchdog.
 
 1. **One heavy step at a time**, machine-wide: heavy steps take a lock
-   (`~/Movies/studio/.heavy.lock`), even across terminals and agents.
+   (`<default studio root>/.heavy.lock`, or `STUDIO_LOCK`), even across terminals and agents.
 2. **Room first**: before a heavy step starts, studio waits until no other heavy video process
    (LivePortrait, Whisper, auto-editor, ffmpeg) is running and there is enough free memory for
    the step plus a reserve kept for you (`STUDIO_RESERVE_GB`, default 8). It says what it's
@@ -186,9 +233,9 @@ a heavy step starts. There is no running watchdog.
 5. **GPU memory capped**: PyTorch's MPS allocator is limited with
    `PYTORCH_MPS_HIGH_WATERMARK_RATIO` (`STUDIO_MPS_WATERMARK`, default 0.35).
 6. **No extra passes**: blurs are timed ffmpeg filters inside the one final encode, and
-   encoding runs on the GPU's media engine (VideoToolbox). ffmpeg threads are bounded
+   encoding runs on the GPU's media engine when there is one. ffmpeg threads are bounded
    (`STUDIO_FFMPEG_THREADS`).
-7. **Work on disk, never in /tmp**: everything lives in the work folder and is written
+7. **Work on disk, never in a temp folder**: everything lives in the work folder and is written
    atomically, so a crash or restart loses nothing and the next run resumes.
 
 ## What it is built on
@@ -198,13 +245,13 @@ Open source first; studio is the glue.
 | job | tool | why |
 |---|---|---|
 | dead air | [auto-editor](https://github.com/WyattBlue/auto-editor) | proven loudness-based cutting; studio adds a word guard from the transcript so cuts never clip a word |
-| transcript, captions | [mlx-whisper](https://github.com/ml-explore/mlx-examples) | fast on Apple silicon, word timestamps |
-| reading the screen | macOS Vision through [ocrmac](https://github.com/straussmaximilian/ocrmac) | built into the OS, accurate, fast, no model download |
+| transcript, captions | [mlx-whisper](https://github.com/ml-explore/mlx-examples) on Apple silicon, [faster-whisper](https://github.com/SYSTRAN/faster-whisper) elsewhere | fast, word timestamps |
+| reading the screen | macOS Vision through [ocrmac](https://github.com/straussmaximilian/ocrmac); [Tesseract](https://github.com/tesseract-ocr/tesseract) elsewhere | Vision: built into the OS, accurate, fast, no model download |
 | secrets | [detect-secrets](https://github.com/Yelp/detect-secrets) named detectors + token patterns | well-known token formats; its entropy plugins misfire on single OCR lines, so studio uses its own entropy check |
 | phone numbers | [phonenumbers](https://github.com/daviddrysdale/python-phonenumbers) | real validation instead of a digit regex |
 | talking mascot | [Rhubarb Lip Sync](https://github.com/DanielSWolf/rhubarb-lip-sync) | proven audio-to-mouth-shape timing (the standard for 2D animation), small and CPU-only |
 | mascot mouth drawings, `liveportrait` mode | [LivePortrait](https://github.com/KwaiVGI/LivePortrait) | poses the mascot's own mouth once; or drives it with the speaker's face |
-| everything video | ffmpeg (VideoToolbox, libass, delogo) | one pass, GPU encode |
+| everything video | ffmpeg (libass, delogo; VideoToolbox, NVENC, Quick Sync, VA-API or x264) | one pass, GPU encode where there is one |
 
 Considered and not used: OpenScrub and
 [ScreenSafe](https://github.com/xersbtt/ScreenSafe) blur PII in screen recordings, but each
@@ -212,7 +259,7 @@ re-encodes the whole video in its own pass and has no review step; studio needed
 data (for a report and for filters inside the one final encode). Microsoft Presidio needs a
 large spaCy model for what regexes and Vision already cover here.
 
-Why Python: every heavy tool studio drives (mlx-whisper, LivePortrait, Vision through PyObjC)
+Why Python: every heavy tool studio drives (Whisper, LivePortrait, Vision through PyObjC)
 is Python, and the core uses only the standard library, so a step runs in any container with
 Python and ffmpeg.
 
@@ -223,5 +270,9 @@ Python and ffmpeg.
 .venv/bin/ruff check . && .venv/bin/ruff format --check .
 ```
 
+CI (`.github/workflows/test.yml`) runs both on Ubuntu, macOS and Windows. Platform-specific code
+lives in `studio/platforms.py` (folders, file locks, processes, memory), `studio/encoders.py`
+(the H.264 encoder) and `studio/ocr.py` (Vision or Tesseract); the rest of studio calls those.
+
 Never commit media, transcripts, screenshots or anything else from a real recording. Work
-folders live outside the repository (`~/Movies/studio/`), and `.gitignore` blocks media files.
+folders live outside the repository (in the studio root), and `.gitignore` blocks media files.
