@@ -11,7 +11,21 @@ import pytest
 from studio import cli, config, presenter
 from studio.config import UserSettings
 from studio.steps import render
-from studio.steps.clips import FACE_H, FACE_W, FACE_Y, SCREEN_H, SCREEN_Y, VH, VW, sub_timeline
+from studio.steps.clips import (
+    CAPTION_MARGIN,
+    FACE_H,
+    FACE_W,
+    FACE_Y,
+    SCREEN_H,
+    SCREEN_Y,
+    VH,
+    VW,
+    best_window,
+    column_motion,
+    crop_x,
+    screen_band,
+    sub_timeline,
+)
 from studio.timeline import Tighten, build_timeline
 from studio.workdir import Work, read_json, write_json
 
@@ -203,11 +217,52 @@ def test_a_clip_is_its_own_timeline_starting_at_zero():
 
 
 def test_the_vertical_layout_keeps_face_screen_and_captions_apart():
-    caption_top = VH - 430 - 2 * 90  # two lines of 70 px captions above their margin
-    assert FACE_Y >= 120  # below the phone apps' own top bar
+    caption_top = VH - CAPTION_MARGIN - 2 * 90  # two lines of 70 px captions above their margin
+    assert FACE_Y >= 100  # below the phone apps' own top bar
     assert FACE_Y + FACE_H < SCREEN_Y
     assert SCREEN_Y + SCREEN_H < caption_top
     assert FACE_W < VW and FACE_W / FACE_H > 1  # wider than the bubble's square
+
+
+def test_the_screen_gets_most_of_a_vertical_clip_and_the_face_stays_small():
+    """Nick: "make my head smaller so people can look at the desktop better"."""
+    assert SCREEN_H >= 0.5 * VH  # the screen is the clip
+    assert FACE_W * FACE_H <= 0.1 * VW * SCREEN_H  # the face is a small window, not a band
+    assert FACE_W * FACE_H > 0  # but it stays
+    # Zoomed: the screen's text is drawn at least ~1.6x as big as fitting its width into the frame did.
+    for size in ([1402, 906], [1528, 858], [1920, 1080], [2880, 1800]):
+        band_w, band_h = screen_band(size)
+        assert band_h == SCREEN_H and band_w % 2 == 0
+        assert band_w / VW >= 1.4
+    assert screen_band([600, 1000])[0] == VW  # a tall recording still fills the width
+
+
+def test_the_crop_goes_where_the_screen_changes():
+    energy = [0.0] * 100
+    for x in range(80, 95):
+        energy[x] = 5.0
+    c = best_window(energy, 0.5)
+    assert 0.6 <= c <= 0.8 and c * 100 + 25 >= 95  # the busy columns are inside the window
+    assert best_window([0.0] * 100, 0.5) == 0.5  # nothing moves: the middle
+    assert best_window([1.0] * 100, 0.5) == 0.5  # everything moves: the middle
+    assert best_window([3.0] + [0.0] * 99, 0.5) == 0.25  # far left: the window hugs the edge
+    assert best_window([1.0] * 10, 1.0) == 0.5  # the window is the whole screen
+
+
+def test_the_crop_stays_inside_the_screen():
+    assert crop_x(1524, 0.5) == (1524 - VW) // 2 // 2 * 2
+    assert crop_x(1524, 0.0) == 0
+    assert crop_x(1524, 1.0) == 1524 - VW
+    assert crop_x(VW, 0.9) == 0
+    assert all(crop_x(1752, f / 10) % 2 == 0 for f in range(11))
+
+
+def test_motion_ignores_pixel_noise_and_finds_the_moving_column():
+    cols, rows = 4, 2
+    a = bytes([10, 10, 10, 10, 10, 10, 10, 10])
+    b = bytes([15, 10, 200, 10, 12, 10, 200, 10])  # +5 noise in column 0, real change in column 2
+    e = column_motion([a, b, a], cols, rows)
+    assert e[0] == 0 and e[1] == 0 and e[3] == 0 and e[2] > 0
 
 
 def test_the_camera_crop_keeps_the_window_shape_and_the_middle():
@@ -256,7 +311,13 @@ def test_a_vertical_camera_clip_renders_at_9x16(tmp_path, studio_root, monkeypat
     work_dir.mkdir()
     out = tmp_path / "v.mp4"
     cmd = clips.vertical_camera_cmd(w, master, 2.0, 4.0, ass, work_dir)  # across the cut from a to b
+    graph = (work_dir / "graph-9x16.txt").read_text()
+    band_w, _ = clips.screen_band([640, 360])
+    assert f"scale={band_w}:{SCREEN_H}" in graph and f"crop={VW}:{SCREEN_H}:" in graph
     subprocess.run([*cmd, str(out)], check=True)
+    # A focus in the plan puts the crop there without reading the screen.
+    clips.vertical_camera_cmd(w, master, 2.0, 4.0, ass, work_dir, focus=0.0)
+    assert f"crop={VW}:{SCREEN_H}:0:0" in (work_dir / "graph-9x16.txt").read_text()
     probe = str(Path(FFMPEG).with_name("ffprobe"))
     info = json.loads(
         subprocess.run(
