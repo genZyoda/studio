@@ -145,6 +145,29 @@ def test_flag_mode_blurs_only_what_the_owner_marks(tmp_path, monkeypatch):
     assert read_mirror(w)["groups"] == {url["id"]: "blur", plan_group["id"]: "blur"}
 
 
+def test_a_tracked_agent_flag_replaces_the_scan_boxes_it_joins(tmp_path, monkeypatch):
+    _flag_mode(monkeypatch, tmp_path)
+    w = _with_flags(tmp_path)
+    url = next(g for g in privacy_groups.groups(w) if g["kind"] == "url")
+    tight = [
+        {"t0": 1, "t1": 1.5, "x": 40, "y": 12, "w": 60, "h": 16},
+        {"t0": 1.5, "t1": 3, "x": 40, "y": 30, "w": 60, "h": 16},
+    ]
+    flag = {"id": "url-tracked", "title": "The URL, tracked", "joins": [url["id"]], "regions": tight}
+    write_json(w / "review" / "notes.json", {"flags": [flag | {"tracked": True}]})
+    decisions.save(w, {"flags": {"url-tracked": "blur"}})
+    flags, regions = privacy_groups.blur_targets(w)
+    assert flags == [] and [(r["t0"], r["y"]) for r in regions] == [(1.0, 12), (1.5, 30)]
+    # Without "tracked" the agent's regions add to the scan's boxes, as before.
+    write_json(w / "review" / "notes.json", {"flags": [flag]})
+    flags, regions = privacy_groups.blur_targets(w)
+    assert {f["id"] for f in flags} == {"f1", "f2", "f3"} and len(regions) == 2
+    # "tracked" means nothing on a flag without regions of its own.
+    assert "tracked" not in privacy_groups.normalize_agent_flag(
+        {"title": "x", "joins": [url["id"]], "tracked": True}
+    )
+
+
 def read_mirror(w):
     return json.loads((w / "privacy" / "decisions.json").read_text())
 

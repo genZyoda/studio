@@ -8,7 +8,9 @@ time the page scrolls). Here those sightings are grouped into decisions the owne
 - **agent flags**: things an agent saw that the scan can't name (a chat sidebar, a memory answer),
   written to review/notes.json under "flags" with a title, what it shows, why it's flagged, a risk
   and the regions on screen. An agent flag can `join` scan groups, so a URL the scan found in some
-  frames and an agent boxed in others is still one decision;
+  frames and an agent boxed in others is still one decision. A `"tracked": true` agent flag's
+  regions follow the thing frame by frame (an agent tracked it through scrolls), so they replace
+  the scan's coarse boxes for the groups it joins instead of adding to them;
 - in flag mode, blur boxes a plan asked for (`privacy.manual`) that no agent flag explains become
   flags too, grouped by where they sit on screen.
 
@@ -138,6 +140,8 @@ def normalize_agent_flag(f: object) -> dict | None:
         out["by"] = f["by"].strip()[:40]
     if f.get("style") in STYLES:
         out["style"] = f["style"]
+    if f.get("tracked") is True and regions:
+        out["tracked"] = True
     return out
 
 
@@ -357,10 +361,13 @@ def blur_targets(w: Work, pending: str = "blur") -> tuple[list[dict], list[dict]
     flags = flags_doc.get("flags") or []
     agents = agent_flags(w)
     joined = {j: a["id"] for a in agents for j in a["joins"]}
+    tracked = {a["id"] for a in agents if a.get("tracked")}
     blur_flags = []
     for f in flags:
         key = scan_key(f)
         g = joined.get(key) or joined.get(gid(key)) or gid(key)
+        if g in tracked:  # the agent's tracked regions cover these sightings, tightly
+            continue
         # An explicit blur, on the group or on this one sighting, always wins: the group's card
         # promises every sighting is covered, and an old per-sighting "keep" must not undo that.
         mine = (chosen.get(g), per_flag.get(f["id"]))
