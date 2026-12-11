@@ -193,6 +193,19 @@ def time_limit():
         signal.signal(signal.SIGALRM, old)
 
 
+def pytest_configure(config):
+    """The whole run's floor, set in the process itself (not through monkeypatch): even a test that
+    undoes its monkeypatching falls back to these throwaway paths, never the owner's own."""
+    import tempfile
+
+    floor = Path(tempfile.mkdtemp(prefix="studio-tests-"))
+    (floor / "config.toml").write_text("")
+    os.environ["STUDIO_CONFIG"] = str(floor / "config.toml")
+    os.environ["STUDIO_ROOT"] = str(floor / "root")
+    os.environ["STUDIO_PRIVATE_TERMS"] = str(floor / "no-private-terms.txt")
+    os.environ["STUDIO_LOCK"] = str(floor / "heavy.lock")
+
+
 @pytest.fixture(autouse=True)
 def _never_the_owners_own_settings(tmp_path_factory, monkeypatch):
     """Every test starts from an empty studio config and its own studio root, so nothing a test

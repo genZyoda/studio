@@ -82,6 +82,8 @@ SCHEMA = [
 
 
 def db_name() -> str | None:
+    if "PYTEST_CURRENT_TEST" in os.environ and not os.environ.get("STUDIO_CONFIG"):
+        return None  # a test never reaches the owner's own database, whatever it undid
     name = config.user_settings_quiet().taste_db
     return name if name and DB_NAME.match(name) else None
 
