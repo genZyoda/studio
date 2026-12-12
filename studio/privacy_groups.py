@@ -361,12 +361,19 @@ def blur_targets(w: Work, pending: str = "blur") -> tuple[list[dict], list[dict]
     flags = flags_doc.get("flags") or []
     agents = agent_flags(w)
     joined = {j: a["id"] for a in agents for j in a["joins"]}
-    tracked = {a["id"] for a in agents if a.get("tracked")}
+    m_blur = m == "blur"
+    # A tracked flag stands in for the scan boxes it joins only when its own regions are blurred;
+    # otherwise each sighting falls back to its own decision below, so an explicit blur still holds.
+    tracked = {
+        a["id"]
+        for a in agents
+        if a.get("tracked") and (chosen.get(a["id"]) == "blur" or (chosen.get(a["id"]) is None and m_blur))
+    }
     blur_flags = []
     for f in flags:
         key = scan_key(f)
         g = joined.get(key) or joined.get(gid(key)) or gid(key)
-        if g in tracked:  # the agent's tracked regions cover these sightings, tightly
+        if g in tracked:  # the agent's tracked regions are blurred and cover these sightings, tightly
             continue
         # An explicit blur, on the group or on this one sighting, always wins: the group's card
         # promises every sighting is covered, and an old per-sighting "keep" must not undo that.

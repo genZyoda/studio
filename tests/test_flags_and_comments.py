@@ -162,6 +162,13 @@ def test_a_tracked_agent_flag_replaces_the_scan_boxes_it_joins(tmp_path, monkeyp
     write_json(w / "review" / "notes.json", {"flags": [flag]})
     flags, regions = privacy_groups.blur_targets(w)
     assert {f["id"] for f in flags} == {"f1", "f2", "f3"} and len(regions) == 2
+    # Kept, or still undecided in flag mode, the tracked regions aren't drawn, so an explicit
+    # blur on one sighting still covers that sighting with the scan's box.
+    write_json(w / "review" / "notes.json", {"flags": [flag | {"tracked": True}]})
+    for group_choice in ({"url-tracked": "keep"}, {}):
+        decisions.save(w, {"flags": group_choice, "privacy": {"f2": "blur"}})
+        flags, regions = privacy_groups.blur_targets(w)
+        assert [f["id"] for f in flags] == ["f2"] and regions == []
     # "tracked" means nothing on a flag without regions of its own.
     assert "tracked" not in privacy_groups.normalize_agent_flag(
         {"title": "x", "joins": [url["id"]], "tracked": True}
