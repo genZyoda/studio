@@ -141,7 +141,10 @@ def normalize_agent_flag(f: object) -> dict | None:
         out["by"] = f["by"].strip()[:40]
     if f.get("style") in STYLES:
         out["style"] = f["style"]
-    if f.get("tracked") is True and regions:
+    # A track with holes (regions past the cap, or ones the cleaner rejected) isn't whole, so it
+    # adds to the scan's boxes instead of replacing them.
+    raw = f.get("regions") if isinstance(f.get("regions"), list) else []
+    if f.get("tracked") is True and regions and len(regions) == len(raw) <= MAX_REGIONS:
         out["tracked"] = True
     return out
 
@@ -357,7 +360,8 @@ def _tracks(regions: list[dict], f: dict) -> bool:
     and on screen. The scan's box is coarse (every height a scrolling line sat at, the whole line,
     half a second either side), so it can't be checked frame by frame against tight regions;
     `"tracked": true` is the agent's word that its regions are the whole track of the text while
-    they overlap it (and it checks the render for leaks). A sighting no region reaches keeps its box.
+    they overlap it, every copy on screen included (and it checks the render for leaks). Time and
+    place are checked apart, as the box is a union over time. A sighting no region reaches keeps its box.
     """
     box = f.get("box")
     if not (isinstance(box, list) and len(box) == 4 and all(_num(v) for v in box)):
