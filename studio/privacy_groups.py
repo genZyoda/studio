@@ -106,8 +106,8 @@ def _num(x: object) -> bool:
 def _region(r: object) -> dict | None:
     if not isinstance(r, dict) or not all(_num(r.get(k)) for k in ("t0", "t1", "x", "y", "w", "h")):
         return None
-    if r["t1"] <= r["t0"] or r["w"] < 4 or r["h"] < 4 or r["t0"] < 0:
-        return None
+    if round(float(r["t1"]), 2) <= round(float(r["t0"]), 2) or r["w"] < 4 or r["h"] < 4 or r["t0"] < 0:
+        return None  # rounded first: a region that rounds to nothing would blur nothing
     return {"t0": round(float(r["t0"]), 2), "t1": round(float(r["t1"]), 2)} | {
         k: int(round(r[k])) for k in ("x", "y", "w", "h")
     }

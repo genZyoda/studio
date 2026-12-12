@@ -186,7 +186,8 @@ def test_a_tracked_agent_flag_replaces_the_scan_boxes_it_joins(tmp_path, monkeyp
     # A track with holes isn't tracked: regions past the cap, or one the cleaner rejects.
     long = [{"t0": i / 30, "t1": (i + 1) / 30, "x": 8, "y": 12, "w": 196, "h": 16} for i in range(401)]
     bad = tight + [{"t0": 5, "t1": 4, "x": 8, "y": 12, "w": 196, "h": 16}]
-    for regs in (long, bad):
+    blip = tight + [{"t0": 2.996, "t1": 3.004, "x": 8, "y": 12, "w": 196, "h": 16}]  # rounds to 0 s
+    for regs in (long, bad, blip):
         assert "tracked" not in privacy_groups.normalize_agent_flag(flag | {"tracked": True, "regions": regs})
     assert privacy_groups.normalize_agent_flag(flag | {"tracked": True, "regions": long[:400]})["tracked"]
     # "tracked" means nothing on a flag without regions of its own.
