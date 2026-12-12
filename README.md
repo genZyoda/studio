@@ -95,8 +95,9 @@ finished steps are skipped, and only what depends on a change runs again.
 - **Or edit the video yourself** in `plan/edit.json` ([plan format](docs/plan-format.md)), or pass
   `--plan my-plan.json`. Without any plan you get the whole recording, tightened.
 - **No mascot**: `--no-mascot` (or `"mascot": "none"` in the plan) shows your own camera in the
-  bubble instead, cut on the same frames as the screen. In vertical (9:16) clips your face sits
-  larger above the screen, clear of the screen and the captions; thumbnails draw it large in the
+  bubble instead, cut on the same frames as the screen. In vertical (9:16) clips your face is a
+  small window above the screen, and the screen fills most of the frame, zoomed to the part where
+  things happen (or a clip's `"focus"`) so it reads on a phone; thumbnails draw it large in the
   corner with their text at the top.
 - **Your default presenter**: set it once in your studio config (`~/.config/studio/config.toml`, or
   see [Where things live](#where-things-live); `STUDIO_CONFIG`), on your machine only:

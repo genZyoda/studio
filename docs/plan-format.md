@@ -41,7 +41,8 @@ Without a plan, `studio make` writes a default one: the whole recording, tighten
 
   "clips": [
     {"name": "teaser", "source_in": 640.0, "source_out": 655.0, "part": "body", "post": "Suggested post text",
-     "hook": "The first line a viewer hears", "why": "why it would travel", "vertical": true}
+     "hook": "The first line a viewer hears", "why": "why it would travel", "vertical": true,
+     "focus": 0.7}
   ],
 
   "chapters": [

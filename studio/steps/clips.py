@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import subprocess
 
 from .. import encoders, heavy, media
 from ..decisions import dropped_clips
@@ -25,18 +26,116 @@ from .captions import replacements
 from .render import FPS, _mask, _part_spans, bubble_geometry, build_graph, privacy_boxes
 from .render import _settings as render_settings
 
-# A vertical clip with the speaker's camera (and no mascot): the face sits large in the band above
-# the screen instead of as a small bubble inside it, so it covers neither the screen nor the captions.
+# A vertical clip with the speaker's camera (and no mascot): the screen fills most of the frame,
+# zoomed so its text reads on a phone, and the face is a small window above it, so it covers
+# neither the screen nor the captions.
 #   0..FACE_Y            free (phone apps draw their own top bar here)
-#   FACE_Y..+FACE_H      the face, centred, in a 4:3 window: wider than the bubble's square, so a
-#                        speaker who leans to one side stays in it
-#   SCREEN_Y..+608       the screen, full width
-#   bottom 430 px        captions sit just above it (margin_v), clear of the apps' own controls
+#   FACE_Y..+FACE_H      the face, centred, in a small 4:3 window (wider than the bubble's square,
+#                        so a speaker who leans to one side stays in it)
+#   SCREEN_Y..+SCREEN_H  the screen, full width: scaled to this height and cropped to the part
+#                        where things happen (`screen_focus`), or where the clip's "focus" says
+#   bottom 400 px        captions sit just above it (margin_v), clear of the apps' own controls
 VW, VH = 1080, 1920
-FACE_W, FACE_H, FACE_Y = 600, 450, 140
-SCREEN_H = 608  # 1080 wide at 16:9
-SCREEN_Y = FACE_Y + FACE_H + 40
-CAPTION_MARGIN = 430
+FACE_W, FACE_H, FACE_Y = 288, 216, 104
+SCREEN_Y = FACE_Y + FACE_H + 16
+SCREEN_H = 984
+CAPTION_MARGIN = 400
+LAYOUT = "small-face-zoomed-screen"
+
+
+def screen_band(screen_size) -> tuple[int, int]:
+    """(width, height) the screen is scaled to in a vertical clip: SCREEN_H tall, its own shape.
+
+    Never narrower than the frame, so a tall screen recording still fills the width.
+    """
+    sw, sh = (int(x) for x in screen_size)
+    return max(VW, int(round(SCREEN_H * sw / sh / 2)) * 2), SCREEN_H
+
+
+def best_window(energy: list[float], frac: float, floor: float = 1e-6) -> float:
+    """The centre (0..1) of the window frac wide that holds the most of `energy` (per column).
+
+    With no energy to speak of, the middle. Ties go to the window nearest the middle.
+    """
+    n = len(energy)
+    k = max(1, min(n, int(round(frac * n))))
+    if n == 0 or k >= n or sum(energy) <= floor:
+        return 0.5
+    run = sum(energy[:k])
+    best, best_i = run, 0
+    mid = (n - k) / 2
+    for i in range(1, n - k + 1):
+        run += energy[i + k - 1] - energy[i - 1]
+        if run > best + 1e-9 or (abs(run - best) <= 1e-9 and abs(i - mid) < abs(best_i - mid)):
+            best, best_i = run, i
+    return (best_i + k / 2) / n
+
+
+FOCUS_COLS = 160  # analysis width: enough to place a crop, cheap to read
+
+
+def column_motion(frames: list[bytes], cols: int, rows: int, threshold: int = 12) -> list[float]:
+    """How much each column changes between consecutive gray frames (pixel noise ignored)."""
+    energy = [0.0] * cols
+    for prev, cur in zip(frames, frames[1:], strict=False):
+        for y in range(rows):
+            o = y * cols
+            for x in range(cols):
+                d = abs(cur[o + x] - prev[o + x])
+                if d > threshold:
+                    energy[x] += d
+    return energy
+
+
+def screen_focus(w: Work, tl: dict, frac: float) -> float:
+    """Where on the screen (0..1, the crop's centre) a clip's action is: the columns that change most.
+
+    Reads the screen recording at 2 frames a second, small and gray, over the clip's source seconds.
+    """
+    src = w.source
+    sw, sh = (int(x) for x in src["screen_size"])
+    rows = max(2, int(round(FOCUS_COLS * sh / sw / 2)) * 2)
+    frames: list[bytes] = []
+    size = FOCUS_COLS * rows
+    for item in tl["items"]:
+        if item["type"] == "card":
+            continue
+        for s in item["segments"]:
+            dur = s["src_end"] - s["src_start"]
+            if dur <= 0.05:
+                continue
+            out = subprocess.run(
+                media.ff(
+                    "-ss",
+                    f"{s['src_start']:.3f}",
+                    "-t",
+                    f"{dur:.3f}",
+                    "-i",
+                    src["screen"],
+                    "-vf",
+                    f"fps=2,scale={FOCUS_COLS}:{rows},format=gray",
+                    "-f",
+                    "rawvideo",
+                    "-",
+                ),
+                capture_output=True,
+            ).stdout  # fmt: skip (a failed read leaves no frames, so the crop stays in the middle)
+            frames += [out[i : i + size] for i in range(0, len(out) - size + 1, size)]
+    return best_window(column_motion(frames, FOCUS_COLS, rows), VW / screen_band(src["screen_size"])[0])
+
+
+def clip_focus(c: dict) -> float | None:
+    """A clip's "focus" from the plan, held to 0..1; None (find it) when it isn't a number."""
+    f = c.get("focus")
+    if isinstance(f, bool) or not isinstance(f, (int, float)):
+        return None
+    return min(1.0, max(0.0, float(f)))
+
+
+def crop_x(band_w: int, focus: float) -> int:
+    """The left edge (even) of the frame-wide crop centred on focus, kept inside the band."""
+    x = int(round(focus * band_w - VW / 2))
+    return max(0, min(band_w - VW, x)) // 2 * 2
 
 
 def _all_clips(w: Work) -> list[dict]:
@@ -120,16 +219,24 @@ def _fmt() -> str:
     return ",".join(x for x in ("format=yuv420p", encoders.h264().upload_filter()) if x)
 
 
-def vertical_camera_cmd(w: Work, video, a: float, b: float, ass, work_dir) -> list[str]:
-    """ffmpeg for a 9:16 clip laid out with the face above the screen.
+def vertical_camera_cmd(
+    w: Work, video, a: float, b: float, ass, work_dir, focus: float | None = None
+) -> list[str]:
+    """ffmpeg for a 9:16 clip laid out with a small face above a big, zoomed screen.
+
+    focus is where the crop is centred across the screen (0 left, 1 right); None finds it.
 
     The screen and the camera are cut again from the source for just these seconds, by the same
     graph the master's render uses (same blurs, same frames, so the face stays in sync); the sound
     is the master's own, already levelled.
     """
     tl = sub_timeline(read_json(w / "cut" / "timeline.json"), a, b)
-    st = {**render_settings(w), "width": VW, "height": SCREEN_H, "camera_box": (FACE_W, FACE_H)}
+    band_w, band_h = screen_band(w.source["screen_size"])
+    st = {**render_settings(w), "width": band_w, "height": band_h, "camera_box": (FACE_W, FACE_H)}
     inputs, graph, n = build_graph(w, tl, st, privacy_boxes(w, st), work_dir)
+    if focus is None:
+        focus = screen_focus(w, tl, VW / band_w)
+    x0 = crop_x(band_w, focus)
     layout = w.source.get("camera_layout", {})
     _, _, s0, r0 = bubble_geometry(layout, 1920, 1080)  # keep the master bubble's corner shape
     mask = _mask(w, FACE_W, max(int(round(r0 * FACE_H / s0)), 1), FACE_H)
@@ -138,7 +245,7 @@ def vertical_camera_cmd(w: Work, video, a: float, b: float, ass, work_dir) -> li
     inputs += ["-loop", "1", "-framerate", str(FPS), "-t", f"{dur + 1:.4f}", "-i", str(mask)]
     on = media.between(_part_spans(tl, None))
     graph += (
-        ";[base]split[bgs][fg]"
+        f";[base]crop={VW}:{SCREEN_H}:{x0}:0,split[bgs][fg]"
         # A soft, darkened blow-up of the screen behind everything (made small first: it's blurred anyway).
         f";[bgs]scale=-2:480,crop=270:480,boxblur=6:2,scale={VW}:{VH},eq=brightness=-0.08,setsar=1[bg]"
         f";[bg][fg]overlay=0:{SCREEN_Y}[v1]"
@@ -211,7 +318,7 @@ def _run(w: Work) -> None:
                 "vertical": c.get("vertical", True),
                 "burned": burned,
                 "cues": json.dumps([(x.start, x.end, x.text) for x in cs]),
-                **({"layout": "camera-above-4x3"} if vertical_cam else {}),
+                **({"layout": LAYOUT, "focus": clip_focus(c)} if vertical_cam else {}),
             },
         )
         old = before.get(name)
@@ -267,7 +374,8 @@ def _run(w: Work) -> None:
             out_v = cdir / f"{name}-9x16.mp4"
             work_dir = cdir / ".work" / name
             work_dir.mkdir(parents=True, exist_ok=True)
-            heavy.run([*vertical_camera_cmd(w, video, a, b, ass_v, work_dir), str(out_v)], w.log("clips"))
+            cmd = vertical_camera_cmd(w, video, a, b, ass_v, work_dir, clip_focus(c))
+            heavy.run([*cmd, str(out_v)], w.log("clips"))
             item["files"].append(out_v.name)
         elif c.get("vertical", True):
             ass_v = cdir / f"{name}-9x16.ass"
@@ -325,7 +433,7 @@ register(
             "burned": render_settings(w)["burn_captions"],
             "replace": replacements(w),
             # Only when it applies, so clips without the camera layout keep their fingerprint.
-            **({"vertical": "camera-above-4x3"} if camera_vertical(w) else {}),
+            **({"vertical": LAYOUT} if camera_vertical(w) else {}),
         },
         heavy=True,
         need_gb=2.0,
