@@ -151,9 +151,9 @@ def test_a_tracked_agent_flag_replaces_the_scan_boxes_it_joins(tmp_path, monkeyp
     url = next(g for g in privacy_groups.groups(w) if g["kind"] == "url")
     # f1 (1-3 s) and f2 (10-12 s) are tracked; f3 (20-22 s) isn't, so it keeps its scan box.
     tight = [
-        {"t0": 1, "t1": 1.5, "x": 40, "y": 12, "w": 60, "h": 16},
-        {"t0": 1.5, "t1": 3, "x": 40, "y": 18, "w": 60, "h": 16},
-        {"t0": 10, "t1": 12, "x": 40, "y": 45, "w": 60, "h": 12},
+        {"t0": 1, "t1": 1.5, "x": 8, "y": 12, "w": 196, "h": 16},
+        {"t0": 1.5, "t1": 3, "x": 8, "y": 18, "w": 196, "h": 16},
+        {"t0": 10, "t1": 12, "x": 8, "y": 45, "w": 196, "h": 12},
     ]
     flag = {"id": "url-tracked", "title": "The URL, tracked", "joins": [url["id"]], "regions": tight}
     write_json(w / "review" / "notes.json", {"flags": [flag | {"tracked": True}]})
@@ -165,6 +165,14 @@ def test_a_tracked_agent_flag_replaces_the_scan_boxes_it_joins(tmp_path, monkeyp
     off = [tight[0] | {"t1": 3, "x": 600}, tight[1] | {"t0": 2}, tight[2]]
     write_json(w / "review" / "notes.json", {"flags": [flag | {"tracked": True, "regions": off}]})
     assert [f["id"] for f in privacy_groups.blur_targets(w)[0]] == ["f1", "f3"]
+    # A region over only part of the line, or a gap of a frame between regions, doesn't either.
+    for f1_regions in (
+        [tight[0] | {"t1": 3, "x": 150, "w": 60}],
+        [tight[0], tight[1] | {"t0": 1.53}],
+    ):
+        regs = f1_regions + [tight[2]]
+        write_json(w / "review" / "notes.json", {"flags": [flag | {"tracked": True, "regions": regs}]})
+        assert [f["id"] for f in privacy_groups.blur_targets(w)[0]] == ["f1", "f3"]
     # An explicit blur on one sighting keeps its scan box even where it's tracked.
     write_json(w / "review" / "notes.json", {"flags": [flag | {"tracked": True}]})
     decisions.save(w, {"flags": {"url-tracked": "blur"}, "privacy": {"f1": "blur"}})

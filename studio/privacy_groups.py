@@ -352,11 +352,16 @@ def undecided(w: Work, tl: dict | None = None) -> list[dict]:
     return [g for g in groups(w, tl) if g.get("in_cut", True) and g["decision"] is None and not g["implicit"]]
 
 
-COVER_SLACK = 0.05  # seconds: a gap this small between tracked regions still counts as covered
+COVER_SLACK = 0.005  # seconds: well under a frame, only for rounding; any real gap keeps the box
+COVER_X_SLACK = 2  # pixels a tracked region may fall short of the box's left or right edge
 
 
 def _covers(regions: list[dict], f: dict) -> bool:
-    """Whether regions overlapping a scan sighting's box cover its whole [t0, t1] span."""
+    """Whether tracked regions cover a scan sighting's whole box width and [t0, t1] span.
+
+    Text scrolls up and down, so the scan's box is the union of every height it sat at and a
+    region need only touch it vertically; across, it must span the box, or part of the line shows.
+    """
     box = f.get("box")
     if not (isinstance(box, list) and len(box) == 4 and all(_num(v) for v in box)):
         return False
@@ -364,16 +369,19 @@ def _covers(regions: list[dict], f: dict) -> bool:
     spans = sorted(
         (r["t0"], r["t1"])
         for r in regions
-        if r["x"] < x1 and r["x"] + r["w"] > x0 and r["y"] < y1 and r["y"] + r["h"] > y0
+        if r["x"] <= x0 + COVER_X_SLACK
+        and r["x"] + r["w"] >= x1 - COVER_X_SLACK
+        and r["y"] < y1
+        and r["y"] + r["h"] > y0
     )
     t = float(f["t0"])
     for a, b in spans:
         if a > t + COVER_SLACK:
-            break
+            return False
         t = max(t, b)
         if t >= float(f["t1"]) - COVER_SLACK:
             return True
-    return t >= float(f["t1"]) - COVER_SLACK
+    return False
 
 
 def blur_targets(w: Work, pending: str = "blur") -> tuple[list[dict], list[dict]]:
