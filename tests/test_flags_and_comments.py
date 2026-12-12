@@ -149,19 +149,30 @@ def test_a_tracked_agent_flag_replaces_the_scan_boxes_it_joins(tmp_path, monkeyp
     _flag_mode(monkeypatch, tmp_path)
     w = _with_flags(tmp_path)
     url = next(g for g in privacy_groups.groups(w) if g["kind"] == "url")
+    # f1 (1-3 s) and f2 (10-12 s) are tracked; f3 (20-22 s) isn't, so it keeps its scan box.
     tight = [
         {"t0": 1, "t1": 1.5, "x": 40, "y": 12, "w": 60, "h": 16},
-        {"t0": 1.5, "t1": 3, "x": 40, "y": 30, "w": 60, "h": 16},
+        {"t0": 1.5, "t1": 3, "x": 40, "y": 18, "w": 60, "h": 16},
+        {"t0": 10, "t1": 12, "x": 40, "y": 45, "w": 60, "h": 12},
     ]
     flag = {"id": "url-tracked", "title": "The URL, tracked", "joins": [url["id"]], "regions": tight}
     write_json(w / "review" / "notes.json", {"flags": [flag | {"tracked": True}]})
     decisions.save(w, {"flags": {"url-tracked": "blur"}})
     flags, regions = privacy_groups.blur_targets(w)
-    assert flags == [] and [(r["t0"], r["y"]) for r in regions] == [(1.0, 12), (1.5, 30)]
+    assert [f["id"] for f in flags] == ["f3"]
+    assert [(r["t0"], r["y"]) for r in regions] == [(1.0, 12), (1.5, 18), (10.0, 45)]
+    # Regions elsewhere on screen, or with a gap in time, don't cover a sighting.
+    off = [tight[0] | {"t1": 3, "x": 600}, tight[1] | {"t0": 2}, tight[2]]
+    write_json(w / "review" / "notes.json", {"flags": [flag | {"tracked": True, "regions": off}]})
+    assert [f["id"] for f in privacy_groups.blur_targets(w)[0]] == ["f1", "f3"]
+    # An explicit blur on one sighting keeps its scan box even where it's tracked.
+    write_json(w / "review" / "notes.json", {"flags": [flag | {"tracked": True}]})
+    decisions.save(w, {"flags": {"url-tracked": "blur"}, "privacy": {"f1": "blur"}})
+    assert [f["id"] for f in privacy_groups.blur_targets(w)[0]] == ["f1", "f3"]
     # Without "tracked" the agent's regions add to the scan's boxes, as before.
     write_json(w / "review" / "notes.json", {"flags": [flag]})
     flags, regions = privacy_groups.blur_targets(w)
-    assert {f["id"] for f in flags} == {"f1", "f2", "f3"} and len(regions) == 2
+    assert {f["id"] for f in flags} == {"f1", "f2", "f3"} and len(regions) == 3
     # Kept, or still undecided in flag mode, the tracked regions aren't drawn, so an explicit
     # blur on one sighting still covers that sighting with the scan's box.
     write_json(w / "review" / "notes.json", {"flags": [flag | {"tracked": True}]})

@@ -9,8 +9,9 @@ time the page scrolls). Here those sightings are grouped into decisions the owne
   written to review/notes.json under "flags" with a title, what it shows, why it's flagged, a risk
   and the regions on screen. An agent flag can `join` scan groups, so a URL the scan found in some
   frames and an agent boxed in others is still one decision. A `"tracked": true` agent flag's
-  regions follow the thing frame by frame (an agent tracked it through scrolls), so they replace
-  the scan's coarse boxes for the groups it joins instead of adding to them;
+  regions follow the thing frame by frame (an agent tracked it through scrolls), so once blurred
+  they replace the scan's coarse box for each joined sighting they cover in time and on screen;
+  a sighting they don't cover keeps its own box and decision;
 - in flag mode, blur boxes a plan asked for (`privacy.manual`) that no agent flag explains become
   flags too, grouped by where they sit on screen.
 
@@ -351,6 +352,30 @@ def undecided(w: Work, tl: dict | None = None) -> list[dict]:
     return [g for g in groups(w, tl) if g.get("in_cut", True) and g["decision"] is None and not g["implicit"]]
 
 
+COVER_SLACK = 0.05  # seconds: a gap this small between tracked regions still counts as covered
+
+
+def _covers(regions: list[dict], f: dict) -> bool:
+    """Whether regions overlapping a scan sighting's box cover its whole [t0, t1] span."""
+    box = f.get("box")
+    if not (isinstance(box, list) and len(box) == 4 and all(_num(v) for v in box)):
+        return False
+    x0, y0, x1, y1 = box
+    spans = sorted(
+        (r["t0"], r["t1"])
+        for r in regions
+        if r["x"] < x1 and r["x"] + r["w"] > x0 and r["y"] < y1 and r["y"] + r["h"] > y0
+    )
+    t = float(f["t0"])
+    for a, b in spans:
+        if a > t + COVER_SLACK:
+            break
+        t = max(t, b)
+        if t >= float(f["t1"]) - COVER_SLACK:
+            return True
+    return t >= float(f["t1"]) - COVER_SLACK
+
+
 def blur_targets(w: Work, pending: str = "blur") -> tuple[list[dict], list[dict]]:
     """(scan flags to blur, regions to blur) under the owner's choices and the privacy mode."""
     m = mode(w)
@@ -365,7 +390,7 @@ def blur_targets(w: Work, pending: str = "blur") -> tuple[list[dict], list[dict]
     # A tracked flag stands in for the scan boxes it joins only when its own regions are blurred;
     # otherwise each sighting falls back to its own decision below, so an explicit blur still holds.
     tracked = {
-        a["id"]
+        a["id"]: a["regions"]
         for a in agents
         if a.get("tracked") and (chosen.get(a["id"]) == "blur" or (chosen.get(a["id"]) is None and m_blur))
     }
@@ -373,7 +398,9 @@ def blur_targets(w: Work, pending: str = "blur") -> tuple[list[dict], list[dict]
     for f in flags:
         key = scan_key(f)
         g = joined.get(key) or joined.get(gid(key)) or gid(key)
-        if g in tracked:  # the agent's tracked regions are blurred and cover these sightings, tightly
+        # The agent's blurred, tracked regions replace this sighting's coarse box only where they
+        # cover all of it in time, on screen where it sits; an explicit blur on it always keeps it.
+        if g in tracked and per_flag.get(f["id"]) != "blur" and _covers(tracked[g], f):
             continue
         # An explicit blur, on the group or on this one sighting, always wins: the group's card
         # promises every sighting is covered, and an old per-sighting "keep" must not undo that.
