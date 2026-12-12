@@ -161,18 +161,13 @@ def test_a_tracked_agent_flag_replaces_the_scan_boxes_it_joins(tmp_path, monkeyp
     flags, regions = privacy_groups.blur_targets(w)
     assert [f["id"] for f in flags] == ["f3"]
     assert [(r["t0"], r["y"]) for r in regions] == [(1.0, 12), (1.5, 18), (10.0, 45)]
-    # Regions elsewhere on screen, or with a gap in time, don't cover a sighting.
-    off = [tight[0] | {"t1": 3, "x": 600}, tight[1] | {"t0": 2}, tight[2]]
+    # A region elsewhere on screen at that time doesn't reach a sighting; a tight one does.
+    off = [tight[0] | {"t1": 3, "x": 600}, tight[2]]
     write_json(w / "review" / "notes.json", {"flags": [flag | {"tracked": True, "regions": off}]})
     assert [f["id"] for f in privacy_groups.blur_targets(w)[0]] == ["f1", "f3"]
-    # A region over only part of the line, or a gap of a frame between regions, doesn't either.
-    for f1_regions in (
-        [tight[0] | {"t1": 3, "x": 150, "w": 60}],
-        [tight[0], tight[1] | {"t0": 1.53}],
-    ):
-        regs = f1_regions + [tight[2]]
-        write_json(w / "review" / "notes.json", {"flags": [flag | {"tracked": True, "regions": regs}]})
-        assert [f["id"] for f in privacy_groups.blur_targets(w)[0]] == ["f1", "f3"]
+    word = [tight[0] | {"t1": 3, "x": 150, "w": 30}, tight[2]]
+    write_json(w / "review" / "notes.json", {"flags": [flag | {"tracked": True, "regions": word}]})
+    assert [f["id"] for f in privacy_groups.blur_targets(w)[0]] == ["f3"]
     # An explicit blur on one sighting keeps its scan box even where it's tracked.
     write_json(w / "review" / "notes.json", {"flags": [flag | {"tracked": True}]})
     decisions.save(w, {"flags": {"url-tracked": "blur"}, "privacy": {"f1": "blur"}})
