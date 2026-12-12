@@ -124,6 +124,14 @@ def screen_focus(w: Work, tl: dict, frac: float) -> float:
     return best_window(column_motion(frames, FOCUS_COLS, rows), VW / screen_band(src["screen_size"])[0])
 
 
+def clip_focus(c: dict) -> float | None:
+    """A clip's "focus" from the plan, held to 0..1; None (find it) when it isn't a number."""
+    f = c.get("focus")
+    if isinstance(f, bool) or not isinstance(f, (int, float)):
+        return None
+    return min(1.0, max(0.0, float(f)))
+
+
 def crop_x(band_w: int, focus: float) -> int:
     """The left edge (even) of the frame-wide crop centred on focus, kept inside the band."""
     x = int(round(focus * band_w - VW / 2))
@@ -310,7 +318,7 @@ def _run(w: Work) -> None:
                 "vertical": c.get("vertical", True),
                 "burned": burned,
                 "cues": json.dumps([(x.start, x.end, x.text) for x in cs]),
-                **({"layout": LAYOUT, "focus": c.get("focus")} if vertical_cam else {}),
+                **({"layout": LAYOUT, "focus": clip_focus(c)} if vertical_cam else {}),
             },
         )
         old = before.get(name)
@@ -366,9 +374,7 @@ def _run(w: Work) -> None:
             out_v = cdir / f"{name}-9x16.mp4"
             work_dir = cdir / ".work" / name
             work_dir.mkdir(parents=True, exist_ok=True)
-            focus = c.get("focus")
-            focus = min(1.0, max(0.0, float(focus))) if isinstance(focus, (int, float)) else None
-            cmd = vertical_camera_cmd(w, video, a, b, ass_v, work_dir, focus)
+            cmd = vertical_camera_cmd(w, video, a, b, ass_v, work_dir, clip_focus(c))
             heavy.run([*cmd, str(out_v)], w.log("clips"))
             item["files"].append(out_v.name)
         elif c.get("vertical", True):

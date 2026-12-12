@@ -21,6 +21,7 @@ from studio.steps.clips import (
     VH,
     VW,
     best_window,
+    clip_focus,
     column_motion,
     crop_x,
     screen_band,
@@ -255,6 +256,13 @@ def test_the_crop_stays_inside_the_screen():
     assert crop_x(1524, 1.0) == 1524 - VW
     assert crop_x(VW, 0.9) == 0
     assert all(crop_x(1752, f / 10) % 2 == 0 for f in range(11))
+
+
+def test_a_clips_focus_is_a_number_held_to_the_screen():
+    assert clip_focus({"focus": 0.7}) == 0.7
+    assert clip_focus({"focus": 2}) == 1.0 and clip_focus({"focus": -1}) == 0.0
+    assert clip_focus({}) is None and clip_focus({"focus": "left"}) is None
+    assert clip_focus({"focus": True}) is None
 
 
 def test_motion_ignores_pixel_noise_and_finds_the_moving_column():
